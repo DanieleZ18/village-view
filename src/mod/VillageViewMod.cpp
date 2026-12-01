@@ -1,6 +1,16 @@
 #include "mod/VillageViewMod.h"
 
+#include <string>
+
+#include "ll/api/event/EventBus.h"
+#include "ll/api/event/command/ServerCommandRegisterEvent.h"
 #include "ll/api/mod/RegisterHelper.h"
+#include "ll/api/service/Bedrock.h"
+
+#include "mc/world/actor/player/Player.h"
+#include "mc/world/level/Level.h"
+
+#include "game/Commands.h"
 
 namespace village_view {
 
@@ -15,12 +25,31 @@ bool VillageViewMod::load() {
 }
 
 bool VillageViewMod::enable() {
-    getSelf().getLogger().debug("Enabling...");
+    mSink = std::make_unique<vv::JsonlSink>(getSelf().getDataDir(), [this](std::string const& stream) {
+        getSelf().getLogger().warn("记录写不进：{}", stream);
+        if (auto level = ll::service::getLevel()) {
+            level->forEachPlayer([&](::Player& player) {
+                player.sendMessage("[village-view] 记录写不进：" + stream);
+                return true;
+            });
+        }
+    });
+
+    mRecorder = std::make_unique<vv::Recorder>(*mSink);
+    mRecorder->start();
+
+    // On the client, mods are enabled at the main menu, before any local world exists;
+    // server commands have to be registered each time a local world sets up its commands.
+    mCommandListener = ll::event::EventBus::getInstance().emplaceListener<ll::event::command::ServerCommandRegisterEvent>(
+        [this](ll::event::command::ServerCommandRegisterEvent&) { vv::registerServerCommands(*mSink); }
+    );
     return true;
 }
 
 bool VillageViewMod::disable() {
-    getSelf().getLogger().debug("Disabling...");
+    if (mCommandListener) ll::event::EventBus::getInstance().removeListener(mCommandListener);
+    mCommandListener.reset();
+    if (mRecorder) mRecorder->stop();
     return true;
 }
 

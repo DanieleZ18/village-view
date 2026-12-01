@@ -1,6 +1,12 @@
 #pragma once
 
+#include <memory>
+
+#include "ll/api/event/ListenerBase.h"
 #include "ll/api/mod/NativeMod.h"
+
+#include "core/Records.h"
+#include "game/Recorder.h"
 
 namespace village_view {
 
@@ -17,7 +23,10 @@ public:
     bool disable();
 
 private:
-    ll::mod::NativeMod& mSelf;
+    ll::mod::NativeMod&              mSelf;
+    std::unique_ptr<vv::JsonlSink>   mSink;
+    std::unique_ptr<vv::Recorder>    mRecorder;
+    ll::event::ListenerPtr           mCommandListener;
 };
 
 } // namespace village_view
