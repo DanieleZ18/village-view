@@ -14,6 +14,9 @@ add_requires("levilamina 26.60.12", {configs = {target_type = get_config("target
 
 add_requires("levibuildscript")
 
+-- Same version LeviLamina 26.60.12 depends on.
+add_requires("nlohmann_json v3.12.0")
+
 if not has_config("vs_runtime") then
     set_runtimes("MD")
 end
@@ -40,10 +43,24 @@ target("village-view")
         )
         set_toolchains("clang-cl")
     end
-    add_packages("levilamina")
+    add_packages("levilamina", "nlohmann_json")
     set_kind("shared")
     set_languages("c++20")
     set_symbols("debug")
     add_headerfiles("src/**.h")
     add_files("src/**.cpp")
     add_includedirs("src")
+
+-- Host-side tests for src/core (plain C++, no game headers): xmake build core-tests; xmake run core-tests
+target("core-tests")
+    set_kind("binary")
+    set_default(false)
+    if is_plat("windows") then
+        add_defines("NOMINMAX", "UNICODE")
+        add_cxflags("/utf-8", "/EHsc")
+        set_toolchains("clang-cl")
+    end
+    set_languages("c++20")
+    add_packages("nlohmann_json")
+    add_files("src/core/**.cpp", "tests/**.cpp")
+    add_includedirs("src", "tests")
