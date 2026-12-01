@@ -21,8 +21,12 @@ struct PoiInfo {
     std::uint64_t               capacity = 0;
 };
 
+// Same order as the game's DwellerRole.
+enum class DwellerRole : int { Inhabitant = 0, Defender = 1, Hostile = 2, Passive = 3 };
+
 struct VillagerInfo {
     std::int64_t                 id     = 0;
+    int                          role   = -1;    // DwellerRole; -1 = only seen in the claim table
     bool                         loaded = false; // found in the level when read
     Vec3                         pos;
     std::string                  type;
