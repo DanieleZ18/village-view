@@ -13,9 +13,12 @@
 #include "mc/server/commands/CommandOutput.h"
 #include "mc/server/commands/CommandPermissionLevel.h"
 #include "mc/world/actor/Actor.h"
+#include "mc/world/actor/player/Player.h"
+#include "mc/world/level/BlockSource.h"
 #include "mc/world/level/Level.h"
 #include "mc/world/level/dimension/Dimension.h"
 
+#include "game/BlockProbe.h"
 #include "game/VillageReader.h"
 
 namespace vv {
@@ -89,6 +92,11 @@ void runProbe(::CommandOrigin const& origin, ::CommandOutput& output, JsonlSink&
         static_cast<int>(std::floor(c.y)),
         static_cast<int>(std::floor(c.z))
     );
+
+    BlockPos centerBlock{static_cast<int>(std::floor(c.x)), static_cast<int>(std::floor(c.y)), static_cast<int>(std::floor(c.z))};
+    auto     head = bedHeadAt(dimension->getBlockSourceFromMainChunkSource(), centerBlock);
+    output.success("中心那格 {}", head ? (*head ? "床头" : "床脚") : "不是床");
+    record["centerBed"] = head ? nlohmann::json(*head ? "head" : "foot") : nlohmann::json();
 
     int total[3] = {0, 0, 0}, claimed[3] = {0, 0, 0};
     for (auto const& p : v.pois) {
@@ -178,11 +186,81 @@ void runProbe(::CommandOrigin const& origin, ::CommandOutput& output, JsonlSink&
 
 } // namespace
 
-void registerServerCommands(JsonlSink& sink) {
+struct SimParams {
+    int distance = 4;
+};
+
+void registerServerCommands(JsonlSink& sink, VillageView& view) {
     auto& command = ll::command::CommandRegistrar::getInstance(false)
                         .getOrCreateCommand("vv", "village-view", CommandPermissionLevel::Any);
     command.overload().text("probe").execute([&sink](::CommandOrigin const& origin, ::CommandOutput& output) {
         runProbe(origin, output, sink);
+    });
+
+    command.overload().text("start").execute([&view](::CommandOrigin const&, ::CommandOutput& output) {
+        view.setEnabled(true);
+        output.success("{}", "[village-view] 显示已打开");
+    });
+    command.overload().text("stop").execute([&view](::CommandOrigin const&, ::CommandOutput& output) {
+        view.setEnabled(false);
+        output.success("{}", "[village-view] 显示已关闭");
+    });
+    command.overload().text("rescan").execute([&view](::CommandOrigin const&, ::CommandOutput& output) {
+        view.markDirty();
+        output.success("{}", "[village-view] 已重算");
+    });
+    for (auto name : {"center", "auto"}) {
+        command.overload().text(name).execute([](::CommandOrigin const&, ::CommandOutput& output) {
+            output.success("{}", "[village-view] 中心是游戏里读到的，不用指定");
+        });
+    }
+    command.overload().text("clear").execute([&view](::CommandOrigin const&, ::CommandOutput& output) {
+        output.success("[village-view] 已清空铁傀儡落点 {} 个", view.clearGolems());
+    });
+
+    struct Toggle {
+        char const* name;
+        char const* label;
+    };
+    static constexpr Toggle toggles[] = {
+        {"box",    "村庄盒子(绿)+中心白线"},
+        {"spawn",  "刷铁范围(橙)"        },
+        {"active", "激活范围(蓝)"        },
+        {"grid",   "能刷的格子(星点)"    },
+        {"golems", "铁傀儡落点(红)"      },
+        {"bar",    "状态栏"              },
+    };
+    for (auto const& t : toggles) {
+        command.overload().text(t.name).execute([&view, t](::CommandOrigin const&, ::CommandOutput& output) {
+            auto on = view.toggle(t.name);
+            output.success("[village-view] {}：{}", t.label, on && *on ? "开" : "关");
+        });
+    }
+    command.overload().text("all").execute([&view](::CommandOrigin const&, ::CommandOutput& output) {
+        view.setAll(true);
+        output.success("{}", "[village-view] 全部打开");
+    });
+    command.overload().text("off").execute([&view](::CommandOrigin const&, ::CommandOutput& output) {
+        view.setAll(false);
+        output.success("{}", "[village-view] 全部关闭");
+    });
+    command.overload<SimParams>().text("sim").required("distance").execute(
+        [&view](::CommandOrigin const&, ::CommandOutput& output, SimParams const& p) {
+            if (p.distance < 4 || p.distance > 12) {
+                output.error("{}", "[village-view] 模拟距离要 4～12");
+                return;
+            }
+            view.setSimDistance(p.distance);
+            output.success("[village-view] 模拟距离 {}（激活范围 = 盒子向外 {} 格）", p.distance, p.distance * 8);
+        }
+    );
+    command.overload().text("info").execute([&view](::CommandOrigin const& origin, ::CommandOutput& output) {
+        auto* entity = origin.getEntity();
+        if (!entity || !entity->isPlayer()) {
+            output.error("{}", "[village-view] 要由玩家输");
+            return;
+        }
+        for (auto const& line : view.info(*static_cast<::Player*>(entity))) output.success("{}", line);
     });
 }
 

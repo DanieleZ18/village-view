@@ -1,0 +1,80 @@
+#pragma once
+
+#include <cstdint>
+#include <deque>
+#include <filesystem>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include "ll/api/event/ListenerBase.h"
+
+#include "core/Geometry.h"
+#include "core/Snapshot.h"
+#include "core/VillageStatus.h"
+
+class Dimension;
+class Level;
+class Player;
+
+namespace vv {
+
+struct ViewToggles {
+    bool box = true, spawn = true, active = false, grid = false, golems = true, bar = true;
+};
+
+// Shows the village nearest to each player, read from the game: box (green), centre line (white),
+// spawn range (orange), activation range (blue), spawnable cells (sparks), golem spawns (red), action bar.
+// Display only; nothing in the world is changed.
+class VillageView {
+public:
+    explicit VillageView(std::filesystem::path stateFile);
+
+    void start();
+    void stop();
+
+    void                setEnabled(bool on);
+    [[nodiscard]] bool  enabled() const { return mEnabled; }
+    std::optional<bool> toggle(std::string const& name); // new state; empty for an unknown name
+    void                setAll(bool on);
+    void                setSimDistance(int distance);
+    [[nodiscard]] int   simDistance() const { return mSim; }
+    std::size_t         clearGolems();
+    void                markDirty();
+
+    std::vector<std::string> info(::Player& player);
+
+private:
+    struct Frame {
+        std::optional<VillageSnapshot> village;
+        VillageStats                   stats;
+        Conditions                     cond;
+        BlockPos                       center;
+        BlockBox                       spawn;
+        RealBox                        active;
+        bool                           activated = false;
+    };
+
+    Frame frameFor(::Level& level, ::Player& player) const;
+    void  onTick(::Level& level);
+    void  draw(::Level& level, ::Player& player, Frame const& frame);
+    void  updateGrid(::Dimension& dimension, BlockBox const& spawn);
+    void  save() const;
+    void  load();
+
+    std::filesystem::path   mStateFile;
+    ll::event::ListenerPtr  mTickListener;
+    ll::event::ListenerPtr  mSpawnListener;
+    bool                    mEnabled = false;
+    int                     mSim     = 4;
+    ViewToggles             mToggles;
+    bool                    mDirty     = true;
+    bool                    mGridDirty = true;
+    std::uint64_t           mTicks     = 0;
+    std::optional<BlockBox> mGridBox;
+    std::vector<BlockPos>   mGrid;
+    std::uint64_t           mGridTick = 0;
+    std::deque<BlockPos>    mGolems;
+};
+
+} // namespace vv

@@ -33,6 +33,19 @@ xmake -y
 2. 把 `bin/village-view/` 整个文件夹拷进 LeviLamina 客户端的 `mods` 目录（没有就新建）。
 3. 启动实例，进一个本地世界。
 
+## 用法
+
+在本地世界里（要开作弊）：
+
+- `/vv start`：打开显示。之后一直显示离你最近的村庄：绿框是村庄盒子，白线是中心，橙框是铁傀儡刷新范围，底部状态栏写床、村民、过去一天上过班的人数和条件够不够。
+- `/vv grid`、`/vv active`、`/vv golems`、`/vv box`、`/vv spawn`、`/vv bar`：分别开关能刷的格子、激活范围、铁傀儡落点、村庄盒子、刷新范围、状态栏；`/vv all`、`/vv off` 全开、全关。
+- `/vv sim 4`～`/vv sim 12`：激活范围按的模拟距离。
+- `/vv info`：在聊天栏列出详情。
+- `/vv probe`：自检，列出读到的村庄数据。
+- `/vv stop`：关掉显示。
+
+记录在 mod 文件夹的 `data/<世界名>/` 里，每行一个 JSON。指令和旧行为包的对照见 `docs/command-map.md`。
+
 ## 许可
 
 未定。第三方组件的许可见 `THIRD_PARTY_NOTICES.md`。

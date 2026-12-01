@@ -12,10 +12,12 @@
 #include "mc/world/actor/ai/village/Village.h"
 #include "mc/world/actor/ai/village/VillageManager.h"
 #include "mc/world/actor/player/Player.h"
+#include "mc/world/level/BlockSource.h"
 #include "mc/world/level/Level.h"
 #include "mc/world/level/dimension/Dimension.h"
 #include "mc/world/level/storage/LevelData.h"
 
+#include "core/VillageFormula.h"
 #include "game/VillageReader.h"
 
 namespace vv {
@@ -28,7 +30,9 @@ nlohmann::json posJson(std::optional<BlockPos> const& p) {
 
 } // namespace
 
-Recorder::Recorder(JsonlSink& sink) : mSink(sink) {}
+Recorder::Recorder(JsonlSink& sink, std::function<void()> onClaimsChanged)
+: mSink(sink),
+  mOnClaimsChanged(std::move(onClaimsChanged)) {}
 
 void Recorder::start() {
     auto& bus = ll::event::EventBus::getInstance();
@@ -36,16 +40,17 @@ void Recorder::start() {
     mTickListener = bus.emplaceListener<ll::event::ServerLevelTickEvent>([this](ll::event::ServerLevelTickEvent& ev) {
         auto&       level = ev.level();
         std::string name  = level.getLevelData().mLevelName.get();
-        if (!mWorld || *mWorld != name) {
+        if (!mWorld || *mWorld != name || mLevel != &level) {
             mWorld = name;
+            mLevel = &level;
             mSink.setWorld(name);
             mClaims.clear();
-            mPrimed = false;
+            mSettle = kSettleTicks;
         }
 
         std::unordered_map<int, ::Dimension*> dimensions;
         level.forEachPlayer([&](::Player& player) {
-            auto& dim                                     = player.getDimension();
+            auto& dim                                          = player.getDimension();
             dimensions[static_cast<int>(dim.getDimensionId())] = &dim;
             return true;
         });
@@ -70,40 +75,46 @@ void Recorder::start() {
             }
         }
 
-        if (mPrimed) {
-            auto tick  = currentTick(level);
-            auto write = [&](std::int64_t villager, int kind, std::optional<BlockPos> const& before, std::optional<BlockPos> const& after) {
-                char const* what = after ? (before ? "change" : "claim") : "release";
-                auto        vit  = villageOf.find(villager);
-                mSink.write(
-                    "claims",
-                    {
-                        {"t",        tick                                                            },
-                        {"kind",     what                                                            },
-                        {"villager", villager                                                        },
-                        {"poi",      kind                                                            },
-                        {"pos",      posJson(after)                                                  },
-                        {"before",   posJson(before)                                                 },
-                        {"village",  vit == villageOf.end() ? nlohmann::json() : nlohmann::json(vit->second)},
-                }
-                );
-            };
-            for (auto const& [villager, row] : now) {
-                auto old = mClaims.find(villager);
-                for (int kind = 0; kind < 3; ++kind) {
-                    std::optional<BlockPos> before = old == mClaims.end() ? std::nullopt : old->second[kind];
-                    if (before != row[kind]) write(villager, kind, before, row[kind]);
-                }
+        if (mSettle > 0) {
+            --mSettle;
+            mClaims = std::move(now);
+            return;
+        }
+
+        auto tick    = currentTick(level);
+        bool changed = false;
+        auto write   = [&](std::int64_t villager, int kind, std::optional<BlockPos> const& before, std::optional<BlockPos> const& after) {
+            changed          = true;
+            char const* what = after ? (before ? "change" : "claim") : "release";
+            auto        vit  = villageOf.find(villager);
+            mSink.write(
+                "claims",
+                {
+                    {"t",        tick                                                                        },
+                    {"kind",     what                                                                        },
+                    {"villager", villager                                                                    },
+                    {"poi",      kind                                                                        },
+                    {"pos",      posJson(after)                                                              },
+                    {"before",   posJson(before)                                                             },
+                    {"village",  vit == villageOf.end() ? nlohmann::json() : nlohmann::json(vit->second)},
             }
-            for (auto const& [villager, row] : mClaims) {
-                if (now.contains(villager)) continue;
-                for (int kind = 0; kind < 3; ++kind) {
-                    if (row[kind]) write(villager, kind, row[kind], std::nullopt);
-                }
+            );
+        };
+        for (auto const& [villager, row] : now) {
+            auto old = mClaims.find(villager);
+            for (int kind = 0; kind < 3; ++kind) {
+                std::optional<BlockPos> before = old == mClaims.end() ? std::nullopt : old->second[kind];
+                if (before != row[kind]) write(villager, kind, before, row[kind]);
+            }
+        }
+        for (auto const& [villager, row] : mClaims) {
+            if (now.contains(villager)) continue;
+            for (int kind = 0; kind < 3; ++kind) {
+                if (row[kind]) write(villager, kind, row[kind], std::nullopt);
             }
         }
         mClaims = std::move(now);
-        mPrimed = true;
+        if (changed && mOnClaimsChanged) mOnClaimsChanged();
     });
 
     mSpawnListener = bus.emplaceListener<ll::event::SpawnedMobEvent>([this](ll::event::SpawnedMobEvent& ev) {
@@ -112,18 +123,39 @@ void Recorder::start() {
         auto        level   = ll::service::getLevel();
         auto const& pos     = ev.pos();
         auto        spawner = ev.spawner();
-        mSink.write(
-            "golems",
-            {
-                {"t",           level ? nlohmann::json(currentTick(*level)) : nlohmann::json()},
-                {"kind",        "spawn"                                                       },
-                {"pos",         nlohmann::json::array({pos.x, pos.y, pos.z})                  },
-                {"natural",     ev.naturalSpawn()                                             },
-                {"surface",     ev.surface()                                                  },
-                {"fromSpawner", ev.fromSpawner()                                              },
-                {"spawner",     spawner ? nlohmann::json(spawner->getTypeName()) : nlohmann::json()},
+        Vec3        p{pos.x, pos.y, pos.z};
+
+        nlohmann::json rec = {
+            {"t",           level ? nlohmann::json(currentTick(*level)) : nlohmann::json()},
+            {"kind",        "spawn"                                                       },
+            {"pos",         nlohmann::json::array({pos.x, pos.y, pos.z})                  },
+            {"natural",     ev.naturalSpawn()                                             },
+            {"surface",     ev.surface()                                                  },
+            {"fromSpawner", ev.fromSpawner()                                              },
+            {"spawner",     spawner ? nlohmann::json(spawner->getTypeName()) : nlohmann::json()},
+            {"village",     nullptr                                                       },
+        };
+        // The village whose box (grown by 16) holds the spawn: centre, ring, spot, golem cap.
+        auto& manager = ev.blockSource().getDimension().mVillageManager;
+        if (manager) {
+            for (auto const& [uuid, village] : manager->mVillages.get()) {
+                if (!village) continue;
+                auto const& b = village->mBounds.get();
+                RealBox     box{{b.min.x, b.min.y, b.min.z}, {b.max.x, b.max.y, b.max.z}};
+                if (!inside(p, growBox(box, 16))) continue;
+                auto const& dwellers = village->mDwellers.get();
+                auto        center   = boxCenterBlock(box);
+                auto        r        = golemRecord(center, p, static_cast<int>(dwellers[0].size()), static_cast<int>(dwellers[1].size()));
+                rec["village"]       = uuid.asString();
+                rec["center"]        = nlohmann::json::array({center.x, center.y, center.z});
+                rec["ring"]          = r.ring;
+                rec["spot"]          = r.spot;
+                rec["cap"]           = r.cap;
+                rec["used"]          = r.used;
+                break;
+            }
         }
-        );
+        mSink.write("golems", rec);
     });
 }
 

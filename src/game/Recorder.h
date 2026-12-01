@@ -2,6 +2,7 @@
 
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <string>
 #include <unordered_map>
@@ -11,6 +12,8 @@
 #include "core/Geometry.h"
 #include "core/Records.h"
 
+class Level;
+
 namespace vv {
 
 // Record-only. Never changes game state or cancels anything:
@@ -18,7 +21,8 @@ namespace vv {
 // - golems.jsonl: iron golem spawns, from LeviLamina's SpawnedMobEvent (fired after the spawn).
 class Recorder {
 public:
-    explicit Recorder(JsonlSink& sink);
+    // onClaimsChanged runs on the server thread right after a change is recorded.
+    Recorder(JsonlSink& sink, std::function<void()> onClaimsChanged = {});
 
     void start();
     void stop();
@@ -26,11 +30,16 @@ public:
 private:
     using ClaimRow = std::array<std::optional<BlockPos>, 3>;
 
-    JsonlSink&                               mSink;
-    ll::event::ListenerPtr                   mTickListener;
-    ll::event::ListenerPtr                   mSpawnListener;
-    std::optional<std::string>               mWorld;
-    bool                                     mPrimed = false;
+    // Villages load a few ticks after a world does; claims seen in this window are taken as the starting state.
+    static constexpr int kSettleTicks = 40;
+
+    JsonlSink&                                 mSink;
+    std::function<void()>                      mOnClaimsChanged;
+    ll::event::ListenerPtr                     mTickListener;
+    ll::event::ListenerPtr                     mSpawnListener;
+    std::optional<std::string>                 mWorld;
+    ::Level const*                             mLevel  = nullptr;
+    int                                        mSettle = 0;
     std::unordered_map<std::int64_t, ClaimRow> mClaims;
 };
 

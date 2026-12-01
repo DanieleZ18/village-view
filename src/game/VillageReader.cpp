@@ -84,8 +84,10 @@ std::vector<VillageSnapshot> readVillages(::Dimension& dimension, ::Level& level
             }
         }
 
+        int role = 0;
         for (auto const& roleMap : village->mDwellers.get()) {
-            for (auto const& entry : roleMap) touch(entry.first.rawID);
+            for (auto const& entry : roleMap) touch(entry.first.rawID).role = role;
+            ++role;
         }
 
         for (auto const& [actorId, tick] : village->mVillagerWorkTimestamps.get()) {
@@ -157,6 +159,7 @@ nlohmann::json toJson(VillageSnapshot const& s) {
         auto opt = [](auto const& o) { return o ? posJson(*o) : nlohmann::json(); };
         villagers.push_back({
             {"id",       v.id                                                                },
+            {"role",     v.role                                                              },
             {"loaded",   v.loaded                                                            },
             {"pos",      nlohmann::json::array({v.pos.x, v.pos.y, v.pos.z})                  },
             {"type",     v.type                                                              },

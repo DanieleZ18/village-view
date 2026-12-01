@@ -35,13 +35,16 @@ bool VillageViewMod::enable() {
         }
     });
 
-    mRecorder = std::make_unique<vv::Recorder>(*mSink);
+    mView = std::make_unique<vv::VillageView>(getSelf().getDataDir() / "view.json");
+    mView->start();
+
+    mRecorder = std::make_unique<vv::Recorder>(*mSink, [this] { mView->markDirty(); });
     mRecorder->start();
 
     // On the client, mods are enabled at the main menu, before any local world exists;
     // server commands have to be registered each time a local world sets up its commands.
     mCommandListener = ll::event::EventBus::getInstance().emplaceListener<ll::event::command::ServerCommandRegisterEvent>(
-        [this](ll::event::command::ServerCommandRegisterEvent&) { vv::registerServerCommands(*mSink); }
+        [this](ll::event::command::ServerCommandRegisterEvent&) { vv::registerServerCommands(*mSink, *mView); }
     );
     return true;
 }
@@ -50,6 +53,7 @@ bool VillageViewMod::disable() {
     if (mCommandListener) ll::event::EventBus::getInstance().removeListener(mCommandListener);
     mCommandListener.reset();
     if (mRecorder) mRecorder->stop();
+    if (mView) mView->stop();
     return true;
 }
 

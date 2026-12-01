@@ -7,6 +7,7 @@
 
 #include "core/Records.h"
 #include "game/Recorder.h"
+#include "game/VillageView.h"
 
 namespace village_view {
 
@@ -25,6 +26,7 @@ public:
 private:
     ll::mod::NativeMod&              mSelf;
     std::unique_ptr<vv::JsonlSink>   mSink;
+    std::unique_ptr<vv::VillageView> mView;
     std::unique_ptr<vv::Recorder>    mRecorder;
     ll::event::ListenerPtr           mCommandListener;
 };
