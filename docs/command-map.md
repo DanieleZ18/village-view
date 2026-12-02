@@ -32,7 +32,7 @@
 
 | 行为包 | mod | 对照 |
 |---|---|---|
-| `help`、`sun`、`weather_on` | 同名 | 一样（help 第一行写「都是 /ifd 加名字」） |
+| `help`、`sun`、`weather_on` | 同名 | 一样 |
 | `count_start`、`count_show`、`count_stop`、`count_rescan` | 同名 | 一样（箱子一次扫完，行为包是一层一层分几刻扫） |
 | `go_r1`～`go_r3`、`go_t`、`go_t_top`、`back` | 同名 | 一样；`back` 回去的位置存在 mod 数据目录 `ifd.json`（行为包存在世界里） |
 | `r1_*`、`r2_*`、`r3_*` | 同名 | 一样；R1 掉落物的高度：行为包用实体出生事件，mod 每刻看一次 R1 旁边新出现的掉落物 |

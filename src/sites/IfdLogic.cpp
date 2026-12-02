@@ -1018,7 +1018,7 @@ void Sites::command(std::string const& m, std::optional<Vec3> src) {
     };
 
     if (m == "help") {
-        say("刷铁塔设计（都是 /ifd 加名字）：count_start 开始计数（站在交易所里输）、count_show 看结果、count_stop 停、count_rescan 重扫箱子");
+        say("刷铁塔设计包：count_start 开始计数（站在交易所里输）、count_show 看结果、count_stop 停、count_rescan 重扫箱子");
         say("对照：go_r1 / r1_build / r1_drop / r1_check / r1_clear；go_r2 / r2_build / r2_water / r2_clear；go_r3 / r3_build / r3_drop / r3_status / r3_clear；back 回原处");
         say("测试村：go_t（看台）go_t_top（正上空）/ t_build / t_v30 t_v20 t_v10 / t_work / 自动跑 t_auto_a（T4、T6）t_auto_b（T5）t_auto_c（T7 拆中心床，放最后）t_auto_stop / t_show t_maps t_forget");
         say("测试村手动：t_start t_stop / t_real t_instant / t_wet t_p19 t_p17 t_p15 t_p13 t_p11 t_p9 t_p7 t_p5 / t_lava t_fire / t_clear");
