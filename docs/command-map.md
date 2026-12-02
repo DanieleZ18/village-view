@@ -28,4 +28,21 @@
 
 ## 刷铁塔设计包（1.3.2 → mod）
 
-（第 3 步搬）
+全部是 `/function ifd/<名字>` → `/ifd <名字>`，名字不变；聊天栏的话前面还是「[刷铁塔]」，侧边栏计分板还叫「刷铁塔」。行为包不用再开：两个一起开，铁傀儡会被记两遍。
+
+| 行为包 | mod | 对照 |
+|---|---|---|
+| `help`、`sun`、`weather_on` | 同名 | 一样（help 第一行写「都是 /ifd 加名字」） |
+| `count_start`、`count_show`、`count_stop`、`count_rescan` | 同名 | 一样（箱子一次扫完，行为包是一层一层分几刻扫） |
+| `go_r1`～`go_r3`、`go_t`、`go_t_top`、`back` | 同名 | 一样；`back` 回去的位置存在 mod 数据目录 `ifd.json`（行为包存在世界里） |
+| `r1_*`、`r2_*`、`r3_*` | 同名 | 一样；R1 掉落物的高度：行为包用实体出生事件，mod 每刻看一次 R1 旁边新出现的掉落物 |
+| `t_build`、`t_clear` | 同名 | 变了：自动跑着的时候输，会先停掉自动跑 |
+| `t_v30`、`t_v20`、`t_v10` | 同名 | 一样；新加：放第一个村民 10 秒后读一次中心床认没认上、读到的村庄中心在哪，聊天栏说一句 |
+| `t_work`、`t_start`、`t_stop`、`t_show`、`t_real`、`t_instant`、`t_forget` | 同名 | 一样 |
+| `t_wet`、`t_p19`～`t_p5`、`t_lava`、`t_fire` | 同名 | 变了：自动跑着的时候不让输（行为包能输，那一段标「数不准」） |
+| `t_auto_a`、`t_auto_b`、`t_auto_c`、`t_auto_stop` | 同名 | 一样（段落、每段 25 只或 20 分钟、走开暂停都照搬） |
+| `t_maps` | 同名 | 一样 |
+
+测试村的结果存在 mod 数据目录 `data/<世界名>/results.json`（行为包存在世界的动态属性 `ifd:tres` 里，搬过来不带旧结果），每段结束另记一行 `tests.jsonl`。
+
+铁傀儡出生、死亡：行为包用脚本的 `entitySpawn`、`entityDie`；mod 用 LeviLamina 的 `SpawnedMobEvent`、`MobDieEvent`，`summon` 出来的按召唤的位置当场认。死因的名字照脚本的写法（`lava`、`fire`、`fireTick` 等）。

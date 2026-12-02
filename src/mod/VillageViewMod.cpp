@@ -41,10 +41,17 @@ bool VillageViewMod::enable() {
     mRecorder = std::make_unique<vv::Recorder>(*mSink, [this] { mView->markDirty(); });
     mRecorder->start();
 
+    // The iron farm design test sites (/ifd), in place of the workbench's behaviour pack.
+    mIfd = std::make_unique<vv::ifd::Game>(getSelf().getDataDir(), *mSink);
+    mIfd->start();
+
     // On the client, mods are enabled at the main menu, before any local world exists;
     // server commands have to be registered each time a local world sets up its commands.
     mCommandListener = ll::event::EventBus::getInstance().emplaceListener<ll::event::command::ServerCommandRegisterEvent>(
-        [this](ll::event::command::ServerCommandRegisterEvent&) { vv::registerServerCommands(*mSink, *mView); }
+        [this](ll::event::command::ServerCommandRegisterEvent&) {
+            vv::registerServerCommands(*mSink, *mView);
+            mIfd->registerCommands();
+        }
     );
     return true;
 }
@@ -52,6 +59,7 @@ bool VillageViewMod::enable() {
 bool VillageViewMod::disable() {
     if (mCommandListener) ll::event::EventBus::getInstance().removeListener(mCommandListener);
     mCommandListener.reset();
+    if (mIfd) mIfd->stop();
     if (mRecorder) mRecorder->stop();
     if (mView) mView->stop();
     return true;

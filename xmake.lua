@@ -51,7 +51,7 @@ target("village-view")
     add_files("src/**.cpp")
     add_includedirs("src")
 
--- Host-side tests for src/core (plain C++, no game headers): xmake build core-tests; xmake run core-tests
+-- Host-side tests for src/core and the site logic (plain C++, no game headers): xmake build core-tests; xmake run core-tests
 target("core-tests")
     set_kind("binary")
     set_default(false)
@@ -62,5 +62,5 @@ target("core-tests")
     end
     set_languages("c++20")
     add_packages("nlohmann_json")
-    add_files("src/core/**.cpp", "tests/**.cpp")
+    add_files("src/core/**.cpp", "src/sites/IfdLogic.cpp", "tests/**.cpp")
     add_includedirs("src", "tests")

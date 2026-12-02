@@ -43,8 +43,36 @@ std::filesystem::path fromUtf8(std::string_view s) {
 
 } // namespace
 
+std::filesystem::path worldFile(std::filesystem::path const& dataDir, std::string_view worldName, std::string_view fileName) {
+    return dataDir / fromUtf8(cleanName(worldName)) / fromUtf8(fileName);
+}
+
 std::filesystem::path recordFile(std::filesystem::path const& dataDir, std::string_view worldName, std::string_view stream) {
-    return dataDir / fromUtf8(cleanName(worldName)) / fromUtf8(std::string(stream) + ".jsonl");
+    return worldFile(dataDir, worldName, std::string(stream) + ".jsonl");
+}
+
+std::optional<nlohmann::json> readJsonFile(std::filesystem::path const& file) {
+    std::ifstream in(file, std::ios::binary);
+    if (!in) return std::nullopt;
+    auto value = nlohmann::json::parse(in, nullptr, false);
+    if (value.is_discarded()) return std::nullopt;
+    return value;
+}
+
+bool writeJsonFile(std::filesystem::path const& file, nlohmann::json const& value) {
+    std::error_code ec;
+    std::filesystem::create_directories(file.parent_path(), ec);
+    if (ec) return false;
+    auto tmp = file;
+    tmp += ".tmp";
+    {
+        std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+        if (!out) return false;
+        out << value.dump(1, ' ', false, nlohmann::json::error_handler_t::replace) << '\n';
+        if (!out) return false;
+    }
+    std::filesystem::rename(tmp, file, ec);
+    return !ec;
 }
 
 JsonlSink::JsonlSink(std::filesystem::path dataDir, std::function<void(std::string const&)> onError)

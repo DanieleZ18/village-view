@@ -1,0 +1,531 @@
+// The iron farm test sites (src/sites/IfdLogic) in a fake world: a port of the workbench pack's smoke test (tools/smoke.mjs, 1.3.2)
+// plus checks on the site data. The fake world knows only block names, entities and the few vanilla commands the sites run.
+// Iron golems spawn on the platform layer with a 1/700 chance per tick (the rate the iron farm episode measured, #26),
+// one per 10 villagers (#27), and die 15 s (lava) or 50 s (campfire) later; setblock/fill that change nothing fail.
+// None of this is the game's rule: the run shows that the flow goes through without errors. In-game results come from in-game tests.
+
+#include "check.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <functional>
+#include <map>
+#include <set>
+#include <sstream>
+#include <tuple>
+
+#include "sites/IfdData.h"
+#include "sites/IfdLogic.h"
+
+namespace {
+
+namespace d = vv::ifd::data;
+using vv::BlockPos;
+using vv::Vec3;
+using vv::ifd::Sites;
+
+constexpr int TX = d::kTX, TZ = d::kTZ, P = d::kP;
+
+constexpr char const* GOLEM    = "minecraft:iron_golem";
+constexpr char const* VILLAGER = "minecraft:villager_v2";
+
+std::vector<std::string> words(std::string const& s) {
+    std::istringstream       in(s);
+    std::vector<std::string> out;
+    for (std::string w; in >> w;) out.push_back(w);
+    return out;
+}
+
+struct Ent {
+    std::string type;
+    Vec3        pos;
+};
+
+class FakeWorld : public vv::ifd::World {
+public:
+    std::uint64_t                                                       t    = 0;
+    int                                                                 tod  = 1000;
+    std::uint32_t                                                       seed = 12345;
+    std::vector<std::string>                                            log;
+    std::vector<std::string>                                            unknown;
+    std::map<std::tuple<int, int, int>, std::string>                    blocks;
+    std::map<std::int64_t, Ent>                                         ents;
+    std::int64_t                                                        nextId = 1;
+    Vec3                                                                pl{0, 70, 0};
+    std::map<std::string, nlohmann::json>                               store;
+    std::map<std::string, std::vector<nlohmann::json>>                  streams;
+    std::map<std::string, int>                                          board;
+    std::multimap<std::uint64_t, std::pair<std::int64_t, std::string>> deaths;
+    std::vector<std::pair<std::int64_t, Vec3>>                          spawnEvents; // delivered next tick, like the mod's queue
+    std::vector<std::pair<std::int64_t, std::string>>                   dieEvents;
+    Sites*                                                              sites = nullptr;
+
+    // mulberry32, as in smoke.mjs
+    double rand() {
+        seed += 0x6D2B79F5u;
+        std::uint32_t x = seed;
+        x               = (x ^ (x >> 15)) * (1u | x);
+        x               = (x + ((x ^ (x >> 7)) * (61u | x))) ^ x;
+        return static_cast<double>(x ^ (x >> 14)) / 4294967296.0;
+    }
+
+    std::string getB(int x, int y, int z) const {
+        auto it = blocks.find({x, y, z});
+        return it == blocks.end() ? std::string("minecraft:air") : it->second;
+    }
+    bool setB(int x, int y, int z, std::string const& type) {
+        auto old = getB(x, y, z);
+        if (type == "minecraft:air") {
+            blocks.erase({x, y, z});
+        } else {
+            blocks[{x, y, z}] = type;
+        }
+        return old != type;
+    }
+    int count(char const* type) const {
+        return static_cast<int>(std::count_if(ents.begin(), ents.end(), [&](auto const& kv) { return kv.second.type == type; }));
+    }
+    int countBlocks(char const* type) const {
+        return static_cast<int>(std::count_if(blocks.begin(), blocks.end(), [&](auto const& kv) { return kv.second == type; }));
+    }
+
+    std::int64_t spawn(std::string const& type, Vec3 p) {
+        auto id = nextId++;
+        ents[id] = {type, p};
+        if (type == GOLEM) spawnEvents.emplace_back(id, p);
+        return id;
+    }
+    void kill(std::int64_t id, std::string const& cause) {
+        auto it = ents.find(id);
+        if (it == ents.end()) return;
+        bool golem = it->second.type == GOLEM;
+        ents.erase(it);
+        if (golem) dieEvents.emplace_back(id, cause);
+    }
+
+    // ---------- World ----------
+    [[nodiscard]] std::uint64_t tick() const override { return t; }
+    void                        say(std::string const& text) override { log.push_back(text); }
+    [[nodiscard]] std::optional<Vec3> player() const override { return pl; }
+    [[nodiscard]] int                 timeOfDay() const override { return ((tod % 24000) + 24000) % 24000; }
+    [[nodiscard]] std::string         block(BlockPos const& p) const override { return getB(p.x, p.y, p.z); }
+    [[nodiscard]] std::vector<BlockPos> containers(vv::BlockBox const&) const override { return {}; }
+    [[nodiscard]] std::optional<vv::ifd::ContainerInfo> container(BlockPos const&) const override { return std::nullopt; }
+    [[nodiscard]] std::vector<vv::ifd::EntityRef> entities(std::string_view type, Vec3 const& c, double r) const override {
+        std::vector<vv::ifd::EntityRef> out;
+        for (auto const& [id, e] : ents) {
+            if (e.type != type) continue;
+            if (std::hypot(e.pos.x - c.x, e.pos.y - c.y, e.pos.z - c.z) <= r) out.push_back({id, e.pos});
+        }
+        return out;
+    }
+    void remove(std::int64_t id) override { ents.erase(id); }
+    [[nodiscard]] vv::ifd::CenterBed centerBed(BlockPos const& head) const override {
+        if (getB(head.x, head.y, head.z) != "minecraft:bed" || count(VILLAGER) == 0) return {};
+        return {true, head};
+    }
+    [[nodiscard]] std::optional<nlohmann::json> load(std::string_view name) const override {
+        auto it = store.find(std::string(name));
+        return it == store.end() ? std::nullopt : std::optional<nlohmann::json>(it->second);
+    }
+    void save(std::string_view name, nlohmann::json const& v) override { store[std::string(name)] = v; }
+    void append(std::string_view s, nlohmann::json const& v) override { streams[std::string(s)].push_back(v); }
+    [[nodiscard]] std::string clock() const override { return "12:00"; }
+    [[nodiscard]] std::string today() const override { return "2026-12-02"; }
+
+    bool run(std::string const& c) override {
+        auto a = words(c);
+        if (a.empty()) return false;
+        auto num  = [&](std::size_t i) { return std::stod(a.at(i)); };
+        auto inum = [&](std::size_t i) { return static_cast<int>(std::lround(std::stod(a.at(i)))); };
+        auto name = [&](std::size_t i) {
+            auto w = a.at(i);
+            if (auto cut = w.find('['); cut != std::string::npos) w = w.substr(0, cut);
+            return "minecraft:" + w;
+        };
+        if (a[0] == "setblock") return setB(inum(1), inum(2), inum(3), name(4));
+        if (a[0] == "fill") {
+            int  x1 = inum(1), y1 = inum(2), z1 = inum(3), x2 = inum(4), y2 = inum(5), z2 = inum(6);
+            auto type = name(7);
+            int  n    = 0;
+            for (int x = std::min(x1, x2); x <= std::max(x1, x2); ++x)
+                for (int y = std::min(y1, y2); y <= std::max(y1, y2); ++y)
+                    for (int z = std::min(z1, z2); z <= std::max(z1, z2); ++z) n += setB(x, y, z, type) ? 1 : 0;
+            return n > 0;
+        }
+        if (a[0] == "summon") {
+            auto type  = a.at(1) == "villager" ? std::string(VILLAGER) : "minecraft:" + a.at(1);
+            auto coord = [&](std::size_t i, bool centre) { return centre && a.at(i).find('.') == std::string::npos ? num(i) + 0.5 : num(i); };
+            spawn(type, {coord(2, true), coord(3, false), coord(4, true)});
+            return true;
+        }
+        if (a[0] == "kill") {
+            std::map<std::string, std::string> kv;
+            auto                               open = c.find('['), close = c.find(']');
+            if (open != std::string::npos && close != std::string::npos) {
+                std::stringstream in(c.substr(open + 1, close - open - 1));
+                for (std::string part; std::getline(in, part, ',');) {
+                    if (auto eq = part.find('='); eq != std::string::npos) kv[part.substr(0, eq)] = part.substr(eq + 1);
+                }
+            }
+            auto g    = [&](char const* k) { return kv.contains(k) ? std::stod(kv[k]) : 0.0; };
+            auto type = kv.contains("type") ? "minecraft:" + kv["type"] : std::string();
+            std::vector<std::int64_t> hit;
+            for (auto const& [id, e] : ents) {
+                auto const& l = e.pos;
+                if (!type.empty() && e.type != type) continue;
+                if (l.x >= g("x") && l.x < g("x") + g("dx") + 1 && l.y >= g("y") && l.y < g("y") + g("dy") + 1 && l.z >= g("z")
+                    && l.z < g("z") + g("dz") + 1)
+                    hit.push_back(id);
+            }
+            for (auto id : hit) kill(id, "override");
+            return !hit.empty();
+        }
+        if (a[0] == "time" && a.size() > 2 && a[1] == "add") {
+            tod += std::stoi(a[2]);
+            return true;
+        }
+        if (a[0] == "weather" || a[0] == "gamerule") return true;
+        if (a[0] == "tp" && a.size() >= 5 && a[1] == "@s") {
+            pl = {num(2), num(3), num(4)};
+            return true;
+        }
+        if (a[0] == "scoreboard" && a.size() >= 3) {
+            if (a[1] == "objectives") {
+                if (a[2] == "remove") board.clear();
+                return true;
+            }
+            auto q1 = c.find('"'), q2 = c.find('"', q1 + 1);
+            if (a[1] == "players" && q1 != std::string::npos && q2 != std::string::npos) {
+                auto who = c.substr(q1 + 1, q2 - q1 - 1);
+                if (a[2] == "set") {
+                    board[who] = std::stoi(words(c.substr(q2 + 1)).at(1));
+                    return true;
+                }
+                if (a[2] == "reset") return board.erase(who) > 0;
+            }
+        }
+        unknown.push_back(c);
+        return false;
+    }
+
+    // ---------- the fake game's iron golems (see the top of this file) ----------
+    static bool inVillage(Vec3 const& l) {
+        return l.x >= TX - 18 && l.x < TX + 19 && l.z >= TZ - 15 && l.z < TZ + 16 && l.y >= 276 && l.y < 298;
+    }
+    void simTick() {
+        if (rand() >= 1.0 / 700) return;
+        int vill = 0, alive = 0, beds = 0;
+        for (auto const& [id, e] : ents) {
+            if (!inVillage(e.pos)) continue;
+            if (e.type == VILLAGER) ++vill;
+            if (e.type == GOLEM) ++alive;
+        }
+        for (auto const& [k, v] : blocks) beds += (v == "minecraft:bed" && std::get<1>(k) == 282) ? 1 : 0;
+        if (vill < 10 || beds < 20) return;
+        if (std::abs(pl.z - TZ) > 60 || pl.y < 250) return; // nothing spawns with the player away
+        if (alive >= vill / 10) return;
+        int  dx    = static_cast<int>(std::floor(rand() * 17)) - 8;
+        int  dz    = static_cast<int>(std::floor(rand() * 17)) - 8;
+        auto under = getB(TX + dx, P, TZ + dz);
+        if (under != "minecraft:stone_bricks" && under != "minecraft:gold_block") return;
+        auto id   = spawn(GOLEM, {TX + dx + 0.5, P + 1.0, TZ + dz + 0.5});
+        bool fire = getB(TX, P - 2, TZ) == "minecraft:campfire";
+        deaths.emplace(t + (fire ? 1000 : 300), std::make_pair(id, std::string(fire ? "fire" : "lava")));
+    }
+    void flush() {
+        auto sp = std::move(spawnEvents);
+        spawnEvents.clear();
+        for (auto const& [id, p] : sp) sites->onGolemSpawn(id, p);
+        auto de = std::move(dieEvents);
+        dieEvents.clear();
+        for (auto const& [id, cause] : de) sites->onGolemDie(id, cause);
+    }
+    bool advance(long n, std::function<bool()> const& stop = {}) {
+        for (long i = 0; i < n; ++i) {
+            ++t;
+            while (!deaths.empty() && deaths.begin()->first <= t) {
+                auto [id, cause] = deaths.begin()->second;
+                deaths.erase(deaths.begin());
+                kill(id, cause);
+            }
+            flush();
+            sites->onTick();
+            simTick();
+            if (stop && i % 20 == 0 && stop()) return true;
+        }
+        return false;
+    }
+
+    bool seen(std::string_view text, std::size_t from = 0) const {
+        return std::any_of(log.begin() + static_cast<std::ptrdiff_t>(from), log.end(), [&](auto const& x) {
+            return x.find(text) != std::string::npos;
+        });
+    }
+    std::vector<std::string> startingWith(std::vector<std::string_view> const& heads, std::size_t from) const {
+        std::vector<std::string> out;
+        for (auto i = from; i < log.size(); ++i) {
+            for (auto h : heads) {
+                if (log[i].starts_with(h)) {
+                    out.push_back(log[i]);
+                    break;
+                }
+            }
+        }
+        return out;
+    }
+};
+
+bool has(std::string const& s, std::string_view part) { return s.find(part) != std::string::npos; }
+
+void dump(std::vector<std::string> const& lines) {
+    if (!std::getenv("VV_VERBOSE")) return;
+    for (auto const& l : lines) std::printf("    %s\n", l.c_str());
+}
+
+} // namespace
+
+TEST_CASE("ifd data: 30 villager pods, 30 beds over 60 cells, centre bed head on the centre") {
+    CHECK_EQ(std::size(d::kPods), 30u);
+    CHECK_EQ(std::size(d::kBeds), 30u);
+    CHECK(d::kBeds[0].x == TX && d::kBeds[0].z == TZ);
+    CHECK(has(std::string(d::kBedBlock), "\"direction\"=0"));
+    CHECK(has(std::string(d::kBedBlock), "\"head_piece_bit\"=true"));
+    std::set<std::pair<int, int>> cells;
+    for (auto const& b : d::kBeds) {
+        cells.insert({b.x, b.z});     // head
+        cells.insert({b.x, b.z - 1}); // foot (direction 0)
+    }
+    CHECK_EQ(cells.size(), 60u);
+    // T7 takes away both halves of the centre bed.
+    CHECK(d::kCenterOff[0] == "setblock 3000 282 -160 air");
+    CHECK(d::kCenterOff[1] == "setblock 3000 282 -161 air");
+}
+
+TEST_CASE("ifd data: each platform size leaves the expected spawn cells") {
+    FakeWorld w;
+    for (auto c : d::kTBuild) w.run(std::string(c));
+    auto bricks = [&](int r) {
+        int n = 0;
+        for (int dx = -r; dx <= r; ++dx)
+            for (int dz = -r; dz <= r; ++dz) n += w.getB(TX + dx, P, TZ + dz) == "minecraft:stone_bricks" ? 1 : 0;
+        return n;
+    };
+    // Inside the 17x17 the golems can spawn on, minus the 3x3 hole in the middle.
+    int const expect[] = {280, 280, 216, 160, 112, 72, 40, 16};
+    for (std::size_t i = 0; i < std::size(d::kSizes); ++i) {
+        for (auto c : d::kPlat[i]) w.run(std::string(c));
+        if (bricks(8) != expect[i]) std::printf("    %d x %d: %d cells\n", d::kSizes[i], d::kSizes[i], bricks(8));
+        CHECK_EQ(bricks(8), expect[i]);
+    }
+    for (auto c : d::kPlat[0]) w.run(std::string(c));
+    CHECK_EQ(bricks(9), 352);
+    for (auto c : d::kWet) w.run(std::string(c));
+    CHECK_EQ(bricks(9), 352);
+    CHECK_EQ(w.getB(TX - 9, P + 1, TZ), "minecraft:water");
+    CHECK(w.unknown.empty());
+}
+
+TEST_CASE("ifd sites: the whole test village flow in the fake world (smoke.mjs)") {
+    FakeWorld w;
+    Sites     s(w);
+    w.sites  = &s;
+    auto cmd = [&](char const* n) { s.command(n, w.pl); };
+
+    cmd("help");
+    CHECK(w.seen("测试村手动"));
+    cmd("t_build"); // not by the site: only a hint
+    CHECK(w.seen("人不在这块场地旁边"));
+    cmd("go_t");
+    CHECK(std::abs(w.pl.z - -184.5) < 0.01);
+    cmd("t_build");
+    CHECK_EQ(w.getB(TX, 282, TZ), "minecraft:bed");
+    CHECK_EQ(w.getB(TX - 9, P + 1, TZ), "minecraft:water");
+    cmd("t_v30");
+    w.advance(20 * 200, [&] { return w.seen("放完了：30 个村民"); });
+    CHECK(w.seen("放完了：30 个村民"));
+    CHECK(w.seen("中心床认上了：读到的村庄中心 (3000, 282, -160)，就在中心床床头"));
+    CHECK_EQ(w.count(VILLAGER), 30);
+    CHECK_EQ(w.countBlocks("minecraft:bed"), 30);
+    cmd("t_work");
+    w.advance(20 * 60 * 30, [&] { return w.seen("测试村刷出第一只了"); });
+    CHECK(w.seen("测试村刷出第一只了"));
+
+    // Auto run a; the player leaves the stand for 2 minutes in segment 2.
+    auto k0 = w.log.size();
+    cmd("t_auto_a");
+    CHECK(w.seen("自动跑开始", k0));
+    CHECK(w.board.contains("自动·共几段") && w.board["自动·共几段"] == 5);
+    w.advance(20 * 60 * 60, [&] { return w.seen("第 2/5 段开始", k0); });
+    w.advance(20 * 60 * 3);
+    w.pl = {3000.5, 300, -100};
+    w.advance(20 * 120);
+    cmd("go_t");
+    bool doneA  = w.advance(20L * 60 * 60 * 3, [&] { return w.seen("自动跑完了", k0); });
+    auto linesA = w.startingWith({"T4｜", "T6｜"}, k0);
+    CHECK(doneA);
+    CHECK_EQ(linesA.size(), 5u);
+    CHECK(w.seen("人离开看台了", k0) && w.seen("回到看台了", k0));
+    CHECK(std::any_of(linesA.begin(), linesA.end(), [](auto const& l) { return has(l, "人离开暂停了"); }));
+    CHECK_EQ(w.count(VILLAGER), 10);
+    CHECK_EQ(w.getB(TX, P - 2, TZ), "minecraft:campfire");
+    CHECK(!w.board.contains("自动·共几段"));
+
+    // Auto run b, from above.
+    cmd("go_t_top");
+    k0          = w.log.size();
+    cmd("t_auto_b");
+    bool doneB  = w.advance(20L * 60 * 60 * 4, [&] { return w.seen("自动跑完了", k0); });
+    auto linesB = w.startingWith({"T5｜"}, k0);
+    CHECK(doneB);
+    CHECK_EQ(linesB.size(), 9u);
+    CHECK(w.getB(TX - 9, P + 1, TZ) == "minecraft:water" && w.getB(TX, P - 1, TZ) == "minecraft:lava");
+    for (auto const& l : linesB) {
+        auto at = l.find("离中心几格：");
+        if (!has(l, "5×5") || at == std::string::npos) continue;
+        auto ring = l.substr(at);
+        CHECK(!has(ring, "6格") && !has(ring, "7格") && !has(ring, "8格"));
+    }
+
+    // Results and gold maps.
+    k0 = w.log.size();
+    cmd("t_show");
+    CHECK(w.seen("测试村结果一共 14 段", k0));
+    k0          = w.log.size();
+    int maxGold = 0;
+    cmd("t_maps");
+    w.advance(20 * 200, [&] {
+        maxGold = std::max(maxGold, w.countBlocks("minecraft:gold_block"));
+        return w.seen("金块图放完了", k0);
+    });
+    CHECK(w.seen("金块图放完了", k0));
+    CHECK(maxGold >= 5);
+    CHECK_EQ(w.countBlocks("minecraft:gold_block"), 0);
+    CHECK(w.store.contains("results") && w.store["results"].size() == 14u);
+    CHECK_EQ(w.streams["tests"].size(), 14u);
+    CHECK(w.streams["tests"].back().value("day", "") == "2026-12-02");
+
+    // Manual: campfire, lava, platform.
+    cmd("t_fire");
+    CHECK(w.getB(TX, P - 2, TZ) == "minecraft:campfire" && w.getB(TX, P - 1, TZ) == "minecraft:air");
+    cmd("t_lava");
+    CHECK(w.getB(TX, P - 2, TZ) == "minecraft:polished_andesite_slab" && w.getB(TX, P - 1, TZ) == "minecraft:lava");
+    cmd("t_p13");
+    CHECK(w.getB(TX + 6, P, TZ) == "minecraft:stone_bricks" && w.getB(TX + 7, P, TZ) == "minecraft:air");
+    cmd("t_wet");
+
+    // T7 takes the centre bed away; after it a and b refuse to run.
+    cmd("go_t_top");
+    k0         = w.log.size();
+    cmd("t_auto_c");
+    bool doneC = w.advance(20 * 60 * 25, [&] { return w.seen("自动跑完了", k0); });
+    auto lineC = w.startingWith({"T7｜"}, k0);
+    CHECK(doneC);
+    CHECK(lineC.size() == 1u && has(lineC[0], "拆了中心床"));
+    CHECK_EQ(w.getB(TX, 282, TZ), "minecraft:air");
+    k0 = w.log.size();
+    cmd("t_auto_b");
+    CHECK(w.seen("中心床拆过了", k0));
+    k0 = w.log.size();
+    cmd("t_show");
+    CHECK(w.seen("测试村结果一共 15 段", k0));
+    auto verdict = w.startingWith({"中心在不在枕头上"}, k0);
+    CHECK(verdict.size() == 1u && has(verdict[0], "测试村摆对了"));
+
+    // Results survive leaving and re-entering the world.
+    {
+        Sites again(w);
+        k0 = w.log.size();
+        again.command("t_show", w.pl);
+        CHECK(w.seen("测试村结果一共 15 段", k0));
+    }
+
+    // R1 once through (only that it reports).
+    cmd("go_r1");
+    cmd("r1_build");
+    cmd("r1_drop");
+    CHECK_EQ(w.count(GOLEM), 5);
+    cmd("r1_check");
+    CHECK(w.seen("R1 结果"));
+
+    for (auto const& l : w.log) {
+        bool bad = has(l, "出错了") || has(l, "不认识的指令") || has(l, "全失败了");
+        if (bad) std::printf("    chat: %s\n", l.c_str());
+        CHECK(!bad);
+    }
+    for (auto const& c : w.unknown) std::printf("    unknown command: %s\n", c.c_str());
+    CHECK(w.unknown.empty());
+    if (std::getenv("VV_VERBOSE")) std::printf("    fake world ran %.1f h (%llu ticks), %zu chat lines\n", w.t / 72000.0, static_cast<unsigned long long>(w.t), w.log.size());
+    dump(linesA);
+    dump(linesB);
+    dump(lineC);
+    dump(verdict);
+}
+
+TEST_CASE("ifd sites: manual changes are refused during an auto run; rebuilding stops it") {
+    FakeWorld w;
+    Sites     s(w);
+    w.sites  = &s;
+    auto cmd = [&](char const* n) { s.command(n, w.pl); };
+    cmd("go_t");
+    cmd("t_build");
+    cmd("t_v30");
+    w.advance(20 * 200, [&] { return w.seen("放完了：30 个村民"); });
+    cmd("t_work");
+    w.advance(20 * 60 * 30, [&] { return w.seen("测试村刷出第一只了"); });
+    cmd("t_auto_a");
+    CHECK(w.seen("自动跑开始"));
+
+    for (char const* m : {"t_wet", "t_p5", "t_fire", "t_lava", "t_start", "t_v10", "t_maps"}) {
+        auto k0 = w.log.size();
+        cmd(m);
+        CHECK(w.seen("自动跑着呢：要手动做先输 /ifd t_auto_stop", k0));
+    }
+    CHECK_EQ(w.getB(TX, P - 2, TZ), "minecraft:polished_andesite_slab"); // t_fire did not run
+    CHECK_EQ(w.getB(TX + 9, P, TZ), "minecraft:stone_bricks");           // t_p5 did not run
+
+    auto k0 = w.log.size();
+    cmd("t_build");
+    CHECK(w.seen("测试村重搭或拆了，自动跑停了", k0));
+    k0 = w.log.size();
+    w.advance(20 * 60);
+    CHECK(!w.seen("自动跑第", k0));
+}
+
+TEST_CASE("ifd sites: villagers still waiting are dropped when the village is cleared") {
+    FakeWorld w;
+    Sites     s(w);
+    w.sites  = &s;
+    auto cmd = [&](char const* n) { s.command(n, w.pl); };
+    cmd("go_t");
+    cmd("t_build");
+    cmd("t_v30");
+    auto k0 = w.log.size();
+    cmd("t_v20");
+    CHECK(w.seen("还在放村民", k0));
+    w.advance(20 * 30);
+    int placed = w.count(VILLAGER);
+    CHECK(placed > 1 && placed < 30);
+    cmd("t_clear");
+    w.advance(20 * 200);
+    CHECK_EQ(w.count(VILLAGER), placed); // the clear only empties blocks; nothing more is placed
+    CHECK(!w.seen("放完了："));
+}
+
+TEST_CASE("ifd sites: go remembers where you came from; unknown names are reported") {
+    FakeWorld w;
+    Sites     s(w);
+    w.sites = &s;
+    w.pl    = {100.5, 64, -20.5};
+    s.command("go_r2", w.pl);
+    CHECK(std::abs(w.pl.z - 80.5) < 0.01);
+    s.command("go_t", w.pl); // between sites: the first place stays remembered
+    s.command("back", w.pl);
+    CHECK(std::abs(w.pl.x - 100.5) < 0.01 && std::abs(w.pl.z - -20.5) < 0.01);
+    s.command("t_nope", w.pl);
+    CHECK(w.seen("不认识的指令：t_nope"));
+    CHECK(std::find(Sites::names().begin(), Sites::names().end(), "t_p5") != Sites::names().end());
+    CHECK_EQ(Sites::names().size(), 52u);
+}

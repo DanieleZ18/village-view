@@ -50,6 +50,27 @@ TEST_CASE("JsonlSink writes nothing outside a world and reports a failure once")
     CHECK_EQ(errors, 2);
 }
 
+TEST_CASE("per-world JSON files: written whole and read back; missing or broken files read as empty") {
+    auto dir  = tempDir();
+    auto file = vv::worldFile(dir, "测试世界", "ifd.json");
+    CHECK_EQ(file, dir / u8("测试世界") / "ifd.json");
+    CHECK(!vv::readJsonFile(file));
+    nlohmann::json v = {
+        {"back", {1.5, 64, -2}}
+    };
+    CHECK(vv::writeJsonFile(file, v));
+    auto back = vv::readJsonFile(file);
+    CHECK(back && *back == v);
+    CHECK(!fs::exists(fs::path(file.native() + L".tmp")));
+    CHECK(vv::writeJsonFile(file, nlohmann::json::array()));
+    auto again = vv::readJsonFile(file);
+    CHECK(again && again->is_array() && again->empty());
+    std::ofstream(file, std::ios::binary | std::ios::trunc) << "{broken";
+    CHECK(!vv::readJsonFile(file));
+    blockWithFile(dir / "x");
+    CHECK(!vv::writeJsonFile(vv::worldFile(dir, "x", "ifd.json"), v));
+}
+
 // ---------- Geometry and formula (village-view 1.1.0 cases, workbench tests #6, #24, #31) ----------
 
 #include "core/SpawnRules.h"
@@ -226,10 +247,18 @@ TEST_CASE("villageStats and conditions from a read snapshot") {
 }
 
 int main() {
-    int passed = 0, failed = 0;
+    std::setvbuf(stdout, nullptr, _IONBF, 0); // a crash still shows what ran before it
+    bool verbose = std::getenv("VV_VERBOSE") != nullptr;
+    int  passed = 0, failed = 0;
     for (auto const& c : check::registry()) {
+        if (verbose) std::printf("RUN %s\n", c.name);
         int before = check::failures();
-        c.fn();
+        try {
+            c.fn();
+        } catch (std::exception const& e) {
+            ++check::failures();
+            std::printf("  FAIL exception: %s\n", e.what());
+        }
         if (check::failures() == before) {
             ++passed;
         } else {

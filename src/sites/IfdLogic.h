@@ -1,0 +1,202 @@
+#pragma once
+// The iron farm design test sites (workbench pack 1.3.2: tools/main.js plus the pack's functions), as plain C++:
+// main tower counter, the R1-R3 comparison sites, the test village with its auto runs and gold maps.
+// The game is reached only through World: the mod implements it with LeviLamina (sites/IfdGame.cpp),
+// the core tests with a small fake world. Building and changing the sites only runs vanilla commands.
+// This folder is specific to one video and can be dropped as a whole.
+
+#include <cstdint>
+#include <functional>
+#include <map>
+#include <optional>
+#include <span>
+#include <string>
+#include <string_view>
+#include <unordered_map>
+#include <vector>
+
+#include <nlohmann/json.hpp>
+
+#include "core/Geometry.h"
+#include "core/IronFarmStats.h"
+
+namespace vv::ifd {
+
+struct EntityRef {
+    std::int64_t id = 0;
+    Vec3         pos;
+};
+
+struct CenterBed {
+    bool                    claimed = false; // a villager holds the bed at the head (or foot) cell
+    std::optional<BlockPos> villageCenter;   // centre block of that villager's village (box centre, floored)
+};
+
+class World {
+public:
+    virtual ~World() = default;
+
+    [[nodiscard]] virtual std::uint64_t tick() const                   = 0;
+    virtual void                        say(std::string const& text)    = 0; // one chat line to every player
+    virtual bool                        run(std::string const& command) = 0; // vanilla command as the player; false on failure
+    [[nodiscard]] virtual std::optional<Vec3> player() const            = 0; // the player's feet
+    [[nodiscard]] virtual int                 timeOfDay() const         = 0; // 0..23999
+    [[nodiscard]] virtual std::string         block(BlockPos const& p) const = 0; // "minecraft:bed"; empty when not loaded
+    [[nodiscard]] virtual std::vector<BlockPos> containers(BlockBox const& box) const = 0; // chests, barrels, hoppers
+    [[nodiscard]] virtual std::optional<ContainerInfo> container(BlockPos const& p) const = 0;
+    [[nodiscard]] virtual std::vector<EntityRef>
+                 entities(std::string_view type, Vec3 const& center, double radius) const = 0;
+    virtual void remove(std::int64_t id)                                       = 0; // gone without dying or dropping
+    [[nodiscard]] virtual CenterBed centerBed(BlockPos const& head) const      = 0;
+    [[nodiscard]] virtual std::optional<nlohmann::json> load(std::string_view name) const = 0; // this world's <name>.json
+    virtual void save(std::string_view name, nlohmann::json const& value)               = 0;
+    virtual void append(std::string_view stream, nlohmann::json const& value)           = 0; // this world's <stream>.jsonl
+    [[nodiscard]] virtual std::string clock() const                                     = 0; // "HH:MM"
+    [[nodiscard]] virtual std::string today() const                                     = 0; // "YYYY-MM-DD"
+};
+
+class Sites {
+public:
+    explicit Sites(World& world);
+
+    // "/ifd <name>"; source: feet of the player who typed it.
+    void command(std::string const& name, std::optional<Vec3> source);
+
+    void onGolemSpawn(std::int64_t id, Vec3 const& pos);
+    void onGolemDie(std::int64_t id, std::string const& cause);
+    void onCatSpawn(Vec3 const& pos);
+    void onItemSpawn(Vec3 const& pos);
+    void onTick(); // every server tick
+
+    [[nodiscard]] bool watchesItems() const; // R1 golems around: item spawns are wanted
+    [[nodiscard]] bool knows(std::int64_t id) const;
+
+    static std::vector<std::string> const& names(); // every /ifd sub-command
+
+private:
+    struct Tag {
+        std::string                  where; // main, R1A..R1E, "R3 3×3", "R3 4×4", T
+        std::optional<std::uint64_t> t;
+        std::optional<int>           seg;
+    };
+    struct Cfg {
+        std::string                  id;
+        int                          vill = 0;
+        std::string                  kill = "lava";
+        bool                         wet  = true;
+        int                          size = 19;
+        bool                         instant     = false;
+        bool                         breakCenter = false;
+        std::optional<std::uint64_t> settle;
+    };
+    struct Auto {
+        char                         which = 'a';
+        std::vector<Cfg>             list;
+        std::size_t                  i     = 0;
+        int                          phase = 0; // 0 first, 1 settle, 2 run
+        std::uint64_t                t     = 0;
+        std::optional<std::uint64_t> away;
+    };
+
+    // small helpers
+    void                  say(std::string const& text) { mW.say(text); }
+    bool                  cmd(std::string const& c);
+    int                   runAll(std::span<std::string_view const> list);
+    void                  runQuiet(std::span<std::string_view const> list);
+    void                  after(std::uint64_t ticks, std::function<void()> fn);
+    std::optional<Vec3>   where(std::optional<Vec3> source) const;
+    bool                  inZone(std::optional<Vec3> source, char const* zone) const;
+    [[nodiscard]] std::uint64_t now() const { return mW.tick(); }
+
+    // main tower counter
+    bool inMain(Vec3 const& l) const;
+    void scanBoxes();
+    ContainerSum readBoxes() const;
+    void countStart(std::optional<Vec3> src);
+    void board(bool force);
+
+    // R1, R3
+    void r1Reset();
+    void r1Drop(std::optional<Vec3> src);
+    void r1Check();
+    void r3Drop(std::optional<Vec3> src);
+    void r3Report(bool timeout);
+    void r3Status();
+    void trackSummoned(Vec3 const& at, std::string const& where);
+
+    // test village
+    bool        podHas(int i) const;
+    int         tVillagers() const;
+    std::string tLabel() const;
+    void        removeVillagers(int n);
+    void        tFill(int n, std::optional<Vec3> src);
+    void        reportCenterBed();
+    void        tWork();
+    Segment     newSeg(std::string label);
+    void        loadResults();
+    void        saveResults();
+    void        tStop(bool silent);
+    void        tStart(std::optional<Vec3> src);
+    void        tShow();
+    void        clearGolems();
+    void        tInstant(bool on);
+    void        tReset();
+    void        markGold(int x, int y, int z);
+
+    // auto runs, gold maps
+    bool centerBedThere() const;
+    bool atStand(std::optional<Vec3> l) const;
+    bool applyCfg(Cfg const& cfg);
+    void autoStart(char which, std::optional<Vec3> src);
+    void autoBegin();
+    void autoFinish();
+    void autoStop();
+    void autoTick();
+    void tMaps(std::optional<Vec3> src);
+
+    // getting around
+    void go(std::string const& zone, std::optional<Vec3> src);
+    void back(std::optional<Vec3> src);
+
+    void second(); // once a second
+
+    World& mW;
+
+    Counter                                 mC;
+    std::vector<BlockPos>                   mBoxes;
+    std::unordered_map<std::int64_t, Tag>   mTags;
+    std::map<std::string, int>              mBoardRows;
+    bool                                    mBoardReady = false;
+
+    int                                     mR1Died[5]{};
+    std::vector<double>                     mR1Kt[5];
+    std::vector<double>                     mR1Items[5];
+    std::uint64_t                           mR1LastDeath = 0;
+
+    int                                     mR3Round = 0;
+    std::uint64_t                           mR3T0    = 0;
+    std::vector<double>                     mR3Res3, mR3Res4;
+    bool                                    mR3Reported = true;
+
+    // test village (TS in main.js)
+    bool                   mInstant = false;
+    int                    mPlat    = 9;
+    bool                   mWet     = true;
+    std::string            mKill    = "lava";
+    std::optional<Segment> mSeg;
+    int                    mSegN = 0;
+    std::vector<Result>    mResults;
+    bool                   mLoaded   = false;
+    bool                   mFilling  = false;
+    bool                   mNotified = false;
+    bool                   mSeen     = false;
+    bool                   mBusy     = false;
+    int                    mFillGen  = 0;
+
+    std::optional<Auto> mAuto;
+
+    std::multimap<std::uint64_t, std::function<void()>> mTimers;
+    std::uint64_t                                       mNextSecond = 0;
+};
+
+} // namespace vv::ifd

@@ -8,6 +8,7 @@
 #include "core/Records.h"
 #include "game/Recorder.h"
 #include "game/VillageView.h"
+#include "sites/IfdGame.h"
 
 namespace village_view {
 
@@ -28,6 +29,7 @@ private:
     std::unique_ptr<vv::JsonlSink>   mSink;
     std::unique_ptr<vv::VillageView> mView;
     std::unique_ptr<vv::Recorder>    mRecorder;
+    std::unique_ptr<vv::ifd::Game>   mIfd;
     ll::event::ListenerPtr           mCommandListener;
 };
 
