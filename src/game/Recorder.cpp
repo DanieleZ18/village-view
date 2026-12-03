@@ -2,7 +2,6 @@
 
 #include "ll/api/event/EventBus.h"
 #include "ll/api/event/world/ServerLevelTickEvent.h"
-#include "ll/api/event/world/SpawnMobEvent.h"
 #include "ll/api/service/Bedrock.h"
 
 #include "mc/platform/UUID.h"
@@ -117,54 +116,44 @@ void Recorder::start() {
         if (changed && mOnClaimsChanged) mOnClaimsChanged();
     });
 
-    mSpawnListener = bus.emplaceListener<ll::event::SpawnedMobEvent>([this](ll::event::SpawnedMobEvent& ev) {
-        auto const& name = ev.identifier().mCanonicalName.get().getString();
-        if (!name.ends_with("iron_golem")) return;
-        auto        level   = ll::service::getLevel();
-        auto const& pos     = ev.pos();
-        auto        spawner = ev.spawner();
-        Vec3        p{pos.x, pos.y, pos.z};
+}
 
-        nlohmann::json rec = {
-            {"t",           level ? nlohmann::json(currentTick(*level)) : nlohmann::json()},
-            {"kind",        "spawn"                                                       },
-            {"pos",         nlohmann::json::array({pos.x, pos.y, pos.z})                  },
-            {"natural",     ev.naturalSpawn()                                             },
-            {"surface",     ev.surface()                                                  },
-            {"fromSpawner", ev.fromSpawner()                                              },
-            {"spawner",     spawner ? nlohmann::json(spawner->getTypeName()) : nlohmann::json()},
-            {"village",     nullptr                                                       },
-        };
-        // The village whose box (grown by 16) holds the spawn: centre, ring, spot, golem cap.
-        auto& manager = ev.blockSource().getDimension().mVillageManager;
-        if (manager) {
-            for (auto const& [uuid, village] : manager->mVillages.get()) {
-                if (!village) continue;
-                auto const& b = village->mBounds.get();
-                RealBox     box{{b.min.x, b.min.y, b.min.z}, {b.max.x, b.max.y, b.max.z}};
-                if (!inside(p, growBox(box, 16))) continue;
-                auto const& dwellers = village->mDwellers.get();
-                auto        center   = boxCenterBlock(box);
-                auto        r        = golemRecord(center, p, static_cast<int>(dwellers[0].size()), static_cast<int>(dwellers[1].size()));
-                rec["village"]       = uuid.asString();
-                rec["center"]        = nlohmann::json::array({center.x, center.y, center.z});
-                rec["ring"]          = r.ring;
-                rec["spot"]          = r.spot;
-                rec["cap"]           = r.cap;
-                rec["used"]          = r.used;
-                break;
-            }
+void Recorder::recordGolem(::Actor& golem, Vec3 const& p, bool fromEvent) {
+    auto           level = ll::service::getLevel();
+    nlohmann::json rec   = {
+        {"t",       level ? nlohmann::json(currentTick(*level)) : nlohmann::json()},
+        {"kind",    "spawn"                                                       },
+        {"pos",     nlohmann::json::array({p.x, p.y, p.z})                        },
+        {"seen",    fromEvent ? "event" : "look"                                  },
+        {"village", nullptr                                                       },
+    };
+    // The village whose box (grown by 16) holds the spawn: centre, ring, spot, golem cap.
+    auto& manager = golem.getDimension().mVillageManager;
+    if (manager) {
+        for (auto const& [uuid, village] : manager->mVillages.get()) {
+            if (!village) continue;
+            auto const& b = village->mBounds.get();
+            RealBox     box{{b.min.x, b.min.y, b.min.z}, {b.max.x, b.max.y, b.max.z}};
+            if (!inside(p, growBox(box, 16))) continue;
+            auto const& dwellers = village->mDwellers.get();
+            auto        center   = boxCenterBlock(box);
+            auto        r        = golemRecord(center, p, static_cast<int>(dwellers[0].size()), static_cast<int>(dwellers[1].size()));
+            rec["village"]       = uuid.asString();
+            rec["center"]        = nlohmann::json::array({center.x, center.y, center.z});
+            rec["ring"]          = r.ring;
+            rec["spot"]          = r.spot;
+            rec["cap"]           = r.cap;
+            rec["used"]          = r.used;
+            break;
         }
-        mSink.write("golems", rec);
-    });
+    }
+    mSink.write("golems", rec);
 }
 
 void Recorder::stop() {
     auto& bus = ll::event::EventBus::getInstance();
     if (mTickListener) bus.removeListener(mTickListener);
-    if (mSpawnListener) bus.removeListener(mSpawnListener);
     mTickListener.reset();
-    mSpawnListener.reset();
 }
 
 } // namespace vv

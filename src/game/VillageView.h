@@ -40,6 +40,7 @@ public:
     void                setSimDistance(int distance);
     [[nodiscard]] int   simDistance() const { return mSim; }
     std::size_t         clearGolems();
+    void                addGolem(Vec3 const& feet); // a golem spawn (from GolemWatch), drawn red
     void                markDirty();
 
     std::vector<std::string> info(::Player& player);
@@ -64,7 +65,6 @@ private:
 
     std::filesystem::path   mStateFile;
     ll::event::ListenerPtr  mTickListener;
-    ll::event::ListenerPtr  mSpawnListener;
     bool                    mEnabled = false;
     int                     mSim     = 4;
     ViewToggles             mToggles;

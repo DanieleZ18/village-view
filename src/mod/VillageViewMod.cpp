@@ -7,6 +7,8 @@
 #include "ll/api/mod/RegisterHelper.h"
 #include "ll/api/service/Bedrock.h"
 
+#include "mc/legacy/ActorUniqueID.h"
+#include "mc/world/actor/Actor.h"
 #include "mc/world/actor/player/Player.h"
 #include "mc/world/level/Level.h"
 
@@ -45,6 +47,17 @@ bool VillageViewMod::enable() {
     mIfd = std::make_unique<vv::ifd::Game>(getSelf().getDataDir(), *mSink);
     mIfd->start();
 
+    // New iron golems and cats: golems.jsonl, the red spawn marks and the test sites all take them from here.
+    mGolems = std::make_unique<vv::GolemWatch>();
+    mGolems->subscribe([this](::Actor& actor, std::string const& type, vv::Vec3 const& feet, bool fromEvent) {
+        if (type == "minecraft:iron_golem") {
+            mRecorder->recordGolem(actor, feet, fromEvent);
+            mView->addGolem(feet);
+        }
+        mIfd->onSpawn(actor.getOrCreateUniqueID().rawID, type, feet);
+    });
+    mGolems->start();
+
     // On the client, mods are enabled at the main menu, before any local world exists;
     // server commands have to be registered each time a local world sets up its commands.
     mCommandListener = ll::event::EventBus::getInstance().emplaceListener<ll::event::command::ServerCommandRegisterEvent>(
@@ -59,6 +72,7 @@ bool VillageViewMod::enable() {
 bool VillageViewMod::disable() {
     if (mCommandListener) ll::event::EventBus::getInstance().removeListener(mCommandListener);
     mCommandListener.reset();
+    if (mGolems) mGolems->stop();
     if (mIfd) mIfd->stop();
     if (mRecorder) mRecorder->stop();
     if (mView) mView->stop();

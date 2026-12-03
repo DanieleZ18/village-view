@@ -16,7 +16,6 @@
 #include "ll/api/event/EventBus.h"
 #include "ll/api/event/entity/MobDieEvent.h"
 #include "ll/api/event/world/ServerLevelTickEvent.h"
-#include "ll/api/event/world/SpawnMobEvent.h"
 #include "ll/api/service/Bedrock.h"
 
 #include "mc/deps/core/math/Vec3.h"
@@ -311,7 +310,7 @@ struct Game::Impl {
     bool                                              mWatchingItems = false;
     std::string                                       mLastError;
 
-    ll::event::ListenerPtr mTick, mSpawn, mDie;
+    ll::event::ListenerPtr mTick, mDie;
 
     Impl(std::filesystem::path dataDir, JsonlSink& sink) : mDataDir(std::move(dataDir)), mSink(sink) {}
 
@@ -408,16 +407,6 @@ void Game::start() {
     mImpl->mTick   = bus.emplaceListener<ll::event::ServerLevelTickEvent>([impl](ll::event::ServerLevelTickEvent& ev) {
         impl->onTick(ev.level());
     });
-    mImpl->mSpawn = bus.emplaceListener<ll::event::SpawnedMobEvent>([impl](ll::event::SpawnedMobEvent& ev) {
-        auto mob = ev.mob();
-        if (!mob) return;
-        auto const& type = mob->getTypeName();
-        if (type == "minecraft:iron_golem") {
-            impl->mGolemSpawns.emplace_back(mob->getOrCreateUniqueID().rawID, toVec(ev.pos()));
-        } else if (type == "minecraft:cat") {
-            impl->mCatSpawns.push_back(toVec(ev.pos()));
-        }
-    });
     mImpl->mDie = bus.emplaceListener<ll::event::MobDieEvent>([impl](ll::event::MobDieEvent& ev) {
         auto& self = ev.self();
         if (self.getTypeName() != "minecraft:iron_golem") return;
@@ -425,9 +414,17 @@ void Game::start() {
     });
 }
 
+void Game::onSpawn(std::int64_t id, std::string const& type, Vec3 const& feet) {
+    if (type == "minecraft:iron_golem") {
+        mImpl->mGolemSpawns.emplace_back(id, feet);
+    } else if (type == "minecraft:cat") {
+        mImpl->mCatSpawns.push_back(feet);
+    }
+}
+
 void Game::stop() {
     auto& bus = ll::event::EventBus::getInstance();
-    for (auto* l : {&mImpl->mTick, &mImpl->mSpawn, &mImpl->mDie}) {
+    for (auto* l : {&mImpl->mTick, &mImpl->mDie}) {
         if (*l) bus.removeListener(*l);
         l->reset();
     }

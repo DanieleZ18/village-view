@@ -12,13 +12,14 @@
 #include "core/Geometry.h"
 #include "core/Records.h"
 
+class Actor;
 class Level;
 
 namespace vv {
 
 // Record-only. Never changes game state or cancels anything:
 // - claims.jsonl: claim changes, found by comparing every village's claim table once per server tick;
-// - golems.jsonl: iron golem spawns, from LeviLamina's SpawnedMobEvent (fired after the spawn).
+// - golems.jsonl: iron golem spawns, handed over by GolemWatch (the spawn event, or found by looking every tick).
 class Recorder {
 public:
     // onClaimsChanged runs on the server thread right after a change is recorded.
@@ -26,6 +27,7 @@ public:
 
     void start();
     void stop();
+    void recordGolem(::Actor& golem, Vec3 const& feet, bool fromEvent);
 
 private:
     using ClaimRow = std::array<std::optional<BlockPos>, 3>;
@@ -36,7 +38,6 @@ private:
     JsonlSink&                                 mSink;
     std::function<void()>                      mOnClaimsChanged;
     ll::event::ListenerPtr                     mTickListener;
-    ll::event::ListenerPtr                     mSpawnListener;
     std::optional<std::string>                 mWorld;
     ::Level const*                             mLevel  = nullptr;
     int                                        mSettle = 0;

@@ -9,7 +9,6 @@
 
 #include "ll/api/event/EventBus.h"
 #include "ll/api/event/world/ServerLevelTickEvent.h"
-#include "ll/api/event/world/SpawnMobEvent.h"
 #include "ll/api/service/Bedrock.h"
 
 #include "mc/deps/core/math/Vec3.h"
@@ -55,25 +54,22 @@ void sendActionBar(::Player& player, std::string const& text) {
 VillageView::VillageView(std::filesystem::path stateFile) : mStateFile(std::move(stateFile)) { load(); }
 
 void VillageView::start() {
-    auto& bus      = ll::event::EventBus::getInstance();
-    mTickListener  = bus.emplaceListener<ll::event::ServerLevelTickEvent>([this](ll::event::ServerLevelTickEvent& ev) {
+    auto& bus     = ll::event::EventBus::getInstance();
+    mTickListener = bus.emplaceListener<ll::event::ServerLevelTickEvent>([this](ll::event::ServerLevelTickEvent& ev) {
         onTick(ev.level());
     });
-    mSpawnListener = bus.emplaceListener<ll::event::SpawnedMobEvent>([this](ll::event::SpawnedMobEvent& ev) {
-        if (!ev.identifier().mCanonicalName.get().getString().ends_with("iron_golem")) return;
-        auto const& p = ev.pos();
-        mGolems.push_back({static_cast<int>(std::floor(p.x)), static_cast<int>(std::floor(p.y)), static_cast<int>(std::floor(p.z))});
-        while (mGolems.size() > kMaxGolems) mGolems.pop_front();
-        mDirty = true;
-    });
+}
+
+void VillageView::addGolem(Vec3 const& p) {
+    mGolems.push_back({static_cast<int>(std::floor(p.x)), static_cast<int>(std::floor(p.y)), static_cast<int>(std::floor(p.z))});
+    while (mGolems.size() > kMaxGolems) mGolems.pop_front();
+    mDirty = true;
 }
 
 void VillageView::stop() {
     auto& bus = ll::event::EventBus::getInstance();
     if (mTickListener) bus.removeListener(mTickListener);
-    if (mSpawnListener) bus.removeListener(mSpawnListener);
     mTickListener.reset();
-    mSpawnListener.reset();
 }
 
 void VillageView::setEnabled(bool on) {

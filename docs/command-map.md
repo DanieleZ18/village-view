@@ -16,7 +16,7 @@
 | `/function vv/spawn` | `/vv spawn` | 更准：刷铁范围按读到的盒子中心算，17×13×17 |
 | `/function vv/active` | `/vv active` | 更准：激活范围按读到的盒子算（盒子外扩 模拟距离×8） |
 | `/function vv/grid` | `/vv grid` | 一样（规则照 1.1.0 搬，每 5 秒重算） |
-| `/function vv/golems` | `/vv golems` | 一样（铁傀儡出生事件，最近 32 只） |
+| `/function vv/golems` | `/vv golems` | 一样（新刷出的铁傀儡，最近 32 只；mod 每刻看一遍新出现的） |
 | `/function vv/bar` | `/vv bar` | 更准：床数、认领数、过去一天上过班的人数都是读到的；「中心:读到」 |
 | `/function vv/all` | `/vv all` | 一样 |
 | `/function vv/off` | `/vv off` | 一样 |
@@ -45,4 +45,4 @@
 
 测试村的结果存在 mod 数据目录 `data/<世界名>/results.json`（行为包存在世界的动态属性 `ifd:tres` 里，搬过来不带旧结果），每段结束另记一行 `tests.jsonl`。
 
-铁傀儡出生、死亡：行为包用脚本的 `entitySpawn`、`entityDie`；mod 用 LeviLamina 的 `SpawnedMobEvent`、`MobDieEvent`，`summon` 出来的按召唤的位置当场认。死因的名字照脚本的写法（`lava`、`fire`、`fireTick` 等）。
+铁傀儡出生、死亡：行为包用脚本的 `entitySpawn`（跳过 `Loaded`）、`entityDie`。mod 的死亡用 LeviLamina 的 `MobDieEvent`；出生每刻看一遍玩家周围新出现的铁傀儡和猫（LeviLamina 的 `SpawnedMobEvent` 在 26.60 里不管村庄刷的和 `/summon`，12-03 游戏内实测），只在已经看了 5 秒以上的区块里新出现的才算，相当于行为包跳过 `Loaded`；位置是第一次看到的地方（最多晚一刻）。`summon` 出来的按召唤的位置当场认。死因的名字照脚本的写法（`lava`、`fire`、`fireTick` 等）。

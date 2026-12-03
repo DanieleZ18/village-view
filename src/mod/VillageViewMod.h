@@ -6,6 +6,7 @@
 #include "ll/api/mod/NativeMod.h"
 
 #include "core/Records.h"
+#include "game/GolemWatch.h"
 #include "game/Recorder.h"
 #include "game/VillageView.h"
 #include "sites/IfdGame.h"
@@ -30,6 +31,7 @@ private:
     std::unique_ptr<vv::VillageView> mView;
     std::unique_ptr<vv::Recorder>    mRecorder;
     std::unique_ptr<vv::ifd::Game>   mIfd;
+    std::unique_ptr<vv::GolemWatch>  mGolems;
     ll::event::ListenerPtr           mCommandListener;
 };
 
