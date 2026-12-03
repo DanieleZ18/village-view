@@ -527,5 +527,32 @@ TEST_CASE("ifd sites: go remembers where you came from; unknown names are report
     s.command("t_nope", w.pl);
     CHECK(w.seen("不认识的指令：t_nope"));
     CHECK(std::find(Sites::names().begin(), Sites::names().end(), "t_p5") != Sites::names().end());
-    CHECK_EQ(Sites::names().size(), 52u);
+    CHECK_EQ(Sites::names().size(), 55u);
+}
+
+TEST_CASE("ifd sites: R4 builds the villager safety stand; building again replaces the test villagers") {
+    FakeWorld w;
+    Sites     s(w);
+    w.sites = &s;
+    s.command("r4_build", w.pl);
+    CHECK(w.seen("人不在这块场地旁边：先输 /ifd go_r4"));
+    s.command("go_r4", w.pl);
+    CHECK(std::abs(w.pl.z - 216.5) < 0.01);
+    s.command("r4_build", w.pl);
+    CHECK(w.seen("R4 搭好了"));
+    CHECK_EQ(w.count(VILLAGER), 4);
+    CHECK_EQ(w.getB(2998, P + 1, 241), "minecraft:glass");        // the closed cell
+    CHECK_EQ(w.getB(3004, P + 1, 241), "minecraft:air");          // the control cell, open to the south
+    CHECK_EQ(w.getB(3015, P + 3, 240), "minecraft:stone_bricks"); // lightning: ceiling two above the feet (survival Y122)
+    CHECK_EQ(w.getB(3015, P + 4, 240), "minecraft:air");          // Y123
+    CHECK_EQ(w.getB(3015, P + 5, 240), "minecraft:stone_bricks"); // platform (Y124)
+    CHECK_EQ(w.getB(3015, P + 6, 240), "minecraft:water");        // water on it (Y125)
+    w.spawn("minecraft:witch", {3015.5, P + 1.0, 240.5});         // a test villager struck by lightning
+    s.command("r4_build", w.pl);
+    CHECK_EQ(w.count(VILLAGER), 4);
+    CHECK_EQ(w.count("minecraft:witch"), 0);
+    s.command("r4_clear", w.pl);
+    CHECK_EQ(w.count(VILLAGER), 0);
+    CHECK_EQ(w.getB(3015, P + 6, 240), "minecraft:air");
+    CHECK(w.unknown.empty());
 }

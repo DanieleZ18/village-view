@@ -28,11 +28,13 @@ inline constexpr Zone kZone_r1 = {2960, 250, -40, 80, 90, 80};
 inline constexpr Zone kZone_r2 = {2960, 250, 40, 80, 90, 80};
 inline constexpr Zone kZone_r3 = {2960, 250, 120, 80, 90, 80};
 inline constexpr Zone kZone_t = {2960, 250, -200, 80, 90, 80};
+inline constexpr Zone kZone_r4 = {2960, 250, 200, 80, 90, 80};   // R4 村民安不安全（只有 mod 有）
 inline constexpr Go kGo_r1 = {{3012.5, 284, -33.5}, {3012.5, 284.5, 0.5}};
 inline constexpr Go kGo_r2 = {{3000.5, 318, 80.5}, {3000.5, 286, 80.6}};
 inline constexpr Go kGo_r3 = {{3000.5, 318, 160.5}, {3000.5, 286, 160.6}};
 inline constexpr Go kGo_t = {{3000.5, 300, -184.5}, {3000.5, 286, -160.5}};
 inline constexpr Go kGo_t_top = {{3000.5, 306, -159.5}, {3000.5, 286, -159.4}};
+inline constexpr Go kGo_r4 = {{3012.5, 298, 216.5}, {3012.5, 287, 240.5}};
 inline constexpr int kR1Z = 0;
 inline constexpr Pit kR1Pits[] = {{'A', 2988, 282}, {'B', 3000, 282}, {'C', 3012, 281}, {'D', 3024, 282}, {'E', 3036, 282}};
 inline constexpr Cell kR3Spots3[] = {{2978, 153}, {2992, 153}, {2985, 167}};
@@ -554,6 +556,53 @@ inline constexpr std::string_view kR3Build[] = {
 inline constexpr std::string_view kR3Clear[] = {
     R"c(fill 2974 282 149 2996 290 171 air)c",
     R"c(fill 3004 282 148 3027 290 171 air)c",
+};
+
+inline constexpr std::string_view kR4Build[] = {
+    R"c(kill @e[type=villager_v2,x=2991,y=285,z=231,dx=42,dy=10,dz=18])c",
+    R"c(kill @e[type=witch,x=2991,y=285,z=231,dx=42,dy=10,dz=18])c",
+    R"c(kill @e[type=zombie,x=2991,y=285,z=231,dx=42,dy=10,dz=18])c",
+    R"c(kill @e[type=zombie_villager_v2,x=2991,y=285,z=231,dx=42,dy=10,dz=18])c",
+    R"c(kill @e[type=iron_golem,x=2991,y=285,z=231,dx=42,dy=10,dz=18])c",
+    R"c(kill @e[type=item,x=2991,y=285,z=231,dx=42,dy=10,dz=18])c",
+    R"c(fill 2991 285 231 3033 295 249 air)c",
+    R"c(fill 2993 286 233 3031 286 247 stone_bricks)c",
+    R"c(fill 2993 287 233 3008 288 233 glass)c",
+    R"c(fill 2993 287 247 3008 288 247 glass)c",
+    R"c(fill 2993 287 234 2993 288 246 glass)c",
+    R"c(fill 3008 287 234 3008 288 246 glass)c",
+    R"c(fill 3021 287 233 3031 288 233 glass)c",
+    R"c(fill 3021 287 247 3031 288 247 glass)c",
+    R"c(fill 3021 287 234 3021 288 246 glass)c",
+    R"c(fill 3031 287 234 3031 288 246 glass)c",
+    R"c(fill 2997 287 239 2999 289 241 glass)c",
+    R"c(fill 2998 287 240 2998 288 240 air)c",
+    R"c(fill 3003 287 239 3005 289 241 glass)c",
+    R"c(fill 3004 287 240 3004 288 240 air)c",
+    R"c(fill 3004 287 241 3004 288 241 air)c",
+    R"c(fill 3014 287 239 3016 288 241 glass)c",
+    R"c(fill 3015 287 240 3015 288 240 air)c",
+    R"c(fill 3014 289 239 3016 289 241 stone_bricks)c",
+    R"c(fill 3012 291 237 3018 291 243 stone_bricks)c",
+    R"c(fill 3012 292 237 3018 292 243 stone_bricks)c",
+    R"c(fill 3013 292 238 3017 292 242 water)c",
+    R"c(fill 3025 287 239 3027 289 241 glass)c",
+    R"c(fill 3026 287 240 3026 288 240 air)c",
+    R"c(fill 3026 287 241 3026 288 241 air)c",
+    R"c(summon villager 2998 287 240 0 0 minecraft:spawn_cleric)c",
+    R"c(summon villager 3004 287 240 0 0 minecraft:spawn_cleric)c",
+    R"c(summon villager 3015 287 240 0 0 minecraft:spawn_cleric)c",
+    R"c(summon villager 3026 287 240 0 0 minecraft:spawn_cleric)c",
+};
+
+inline constexpr std::string_view kR4Clear[] = {
+    R"c(kill @e[type=villager_v2,x=2991,y=285,z=231,dx=42,dy=10,dz=18])c",
+    R"c(kill @e[type=witch,x=2991,y=285,z=231,dx=42,dy=10,dz=18])c",
+    R"c(kill @e[type=zombie,x=2991,y=285,z=231,dx=42,dy=10,dz=18])c",
+    R"c(kill @e[type=zombie_villager_v2,x=2991,y=285,z=231,dx=42,dy=10,dz=18])c",
+    R"c(kill @e[type=iron_golem,x=2991,y=285,z=231,dx=42,dy=10,dz=18])c",
+    R"c(kill @e[type=item,x=2991,y=285,z=231,dx=42,dy=10,dz=18])c",
+    R"c(fill 2991 285 231 3033 295 249 air)c",
 };
 
 } // namespace vv::ifd::data

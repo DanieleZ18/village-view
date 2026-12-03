@@ -40,6 +40,7 @@ bool near(std::optional<Vec3> const& l, std::string_view zone) {
     if (zone == "r1") return in(l->z, -40, 40);
     if (zone == "r2") return in(l->z, 40, 120);
     if (zone == "r3") return in(l->z, 120, 200);
+    if (zone == "r4") return in(l->z, 200, 280);
     return in(l->z, -200, -120);
 }
 
@@ -47,6 +48,7 @@ data::Zone const* zoneOf(std::string_view z) {
     if (z == "r1") return &data::kZone_r1;
     if (z == "r2") return &data::kZone_r2;
     if (z == "r3") return &data::kZone_r3;
+    if (z == "r4") return &data::kZone_r4;
     if (z == "t") return &data::kZone_t;
     return nullptr;
 }
@@ -55,6 +57,7 @@ data::Go const* goOf(std::string_view z) {
     if (z == "r1") return &data::kGo_r1;
     if (z == "r2") return &data::kGo_r2;
     if (z == "r3") return &data::kGo_r3;
+    if (z == "r4") return &data::kGo_r4;
     if (z == "t") return &data::kGo_t;
     if (z == "t_top") return &data::kGo_t_top;
     return nullptr;
@@ -112,7 +115,7 @@ std::vector<std::string> const& Sites::names() {
             "r3_drop",   "r3_status", "r3_clear",   "t_build",     "t_clear",    "t_v30",      "t_v20",
             "t_v10",     "t_work",    "t_start",    "t_stop",      "t_show",     "t_real",     "t_instant",
             "t_wet",     "t_lava",    "t_fire",     "t_auto_a",    "t_auto_b",   "t_auto_c",   "t_auto_stop",
-            "t_maps",    "t_forget",
+            "t_maps",    "t_forget",  "go_r4",      "r4_build",    "r4_clear",
         };
         for (int s : data::kSizes) v.push_back(std::format("t_p{}", s));
         return v;
@@ -841,7 +844,7 @@ void Sites::tMaps(std::optional<Vec3> src) {
 void Sites::go(std::string const& zone, std::optional<Vec3> src) {
     auto p = where(src);
     if (!p) return;
-    if (!near(p, "r1") && !near(p, "r2") && !near(p, "r3") && !near(p, "t")) {
+    if (!near(p, "r1") && !near(p, "r2") && !near(p, "r3") && !near(p, "r4") && !near(p, "t")) {
         auto state    = mW.load("ifd").value_or(nlohmann::json::object());
         if (!state.is_object()) state = nlohmann::json::object();
         state["back"] = {p->x, p->y, p->z};
@@ -1098,6 +1101,17 @@ void Sites::command(std::string const& m, std::optional<Vec3> src) {
         guarded("r3", [&] {
             runQuiet(data::kR3Clear);
             say("R3 拆掉了");
+        });
+    } else if (m == "r4_build") {
+        // R4: villager safety checks (12-03). Building again replaces the test villagers (a witch or zombie villager goes too).
+        guarded("r4", [&] {
+            runQuiet(data::kR4Build);
+            say("R4 搭好了：西边两个玻璃格测僵尸（东边那格朝南开着一面当对照），中间那格测闪电（高度照你那座），东边测铁傀儡；每个格子里一个测试村民。要换新村民就再输一次 /ifd r4_build");
+        });
+    } else if (m == "r4_clear") {
+        guarded("r4", [&] {
+            runQuiet(data::kR4Clear);
+            say("R4 拆掉了");
         });
     } else if (m == "t_build") {
         guarded("t", [&] {
