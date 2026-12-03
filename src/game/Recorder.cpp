@@ -16,6 +16,9 @@
 #include "mc/world/level/dimension/Dimension.h"
 #include "mc/world/level/storage/LevelData.h"
 
+#include "mc/legacy/ActorUniqueID.h"
+
+#include "core/VillageChanges.h"
 #include "core/VillageFormula.h"
 #include "game/VillageReader.h"
 
@@ -54,33 +57,68 @@ void Recorder::start() {
             return true;
         });
 
-        std::unordered_map<std::int64_t, ClaimRow>    now;
-        std::unordered_map<std::int64_t, std::string> villageOf;
+        std::unordered_map<std::int64_t, ClaimRow>     now;
+        std::unordered_map<std::int64_t, std::string>  villageOf;
+        std::unordered_map<std::string, VillageState>  villages;
         for (auto const& [dimId, dim] : dimensions) {
             auto& manager = dim->mVillageManager;
             if (!manager) continue;
             for (auto const& [uuid, village] : manager->mVillages.get()) {
                 if (!village) continue;
+                auto const&  b = village->mBounds.get();
+                VillageState state;
+                state.bounds = {
+                    {b.min.x, b.min.y, b.min.z},
+                    {b.max.x, b.max.y, b.max.z}
+                };
+                state.center = boxCenterBlock(state.bounds);
                 for (auto const& [actorId, slots] : village->mClaimedPOIs.get()) {
-                    auto& row = now[actorId.rawID];
+                    auto&      row = now[actorId.rawID];
+                    ClaimEntry entry{actorId.rawID, std::nullopt};
                     for (int kind = 0; kind < 3; ++kind) {
                         if (auto poi = slots[kind].lock()) {
                             auto const& p = poi->mPosition.get();
                             row[kind]     = BlockPos{p.x, p.y, p.z};
+                            if (kind == 0) entry.bed = row[kind];
                         }
                     }
+                    state.claims.push_back(entry);
                     villageOf[actorId.rawID] = uuid.asString();
                 }
+                auto const& dwellers = village->mDwellers.get();
+                for (auto const& [id, data] : dwellers[0]) state.villagers.push_back(id.rawID);
+                for (auto const& [id, data] : dwellers[1]) state.golems.push_back(id.rawID);
+                villages[uuid.asString()] = std::move(state);
             }
         }
 
         if (mSettle > 0) {
             --mSettle;
             mClaims = std::move(now);
+            mVillageStates.clear(); // after settling, every village gets a "seen" record with its centre and tables
             return;
         }
 
         auto tick    = currentTick(level);
+
+        // villages.jsonl: centre moves and golems joining or leaving the golem list (12-03).
+        auto golemAt = [&level](std::int64_t id) -> std::optional<Vec3> {
+            auto* a = level.fetchEntity(::ActorUniqueID{id}, false);
+            if (!a || !a->isAlive()) return std::nullopt;
+            auto f = a->getFeetPos();
+            return Vec3{f.x, f.y, f.z};
+        };
+        for (auto const& [id, state] : villages) {
+            auto prev = mVillageStates.find(id);
+            if (auto rec = centerRecord(tick, id, prev == mVillageStates.end() ? nullptr : &prev->second, &state)) mSink.write("villages", *rec);
+            if (prev == mVillageStates.end()) continue;
+            for (auto const& rec : golemListRecords(tick, id, prev->second, state, golemAt)) mSink.write("villages", rec);
+        }
+        for (auto const& [id, state] : mVillageStates) {
+            if (villages.contains(id)) continue;
+            if (auto rec = centerRecord(tick, id, &state, nullptr)) mSink.write("villages", *rec);
+        }
+        mVillageStates = std::move(villages);
         bool changed = false;
         auto write   = [&](std::int64_t villager, int kind, std::optional<BlockPos> const& before, std::optional<BlockPos> const& after) {
             changed          = true;

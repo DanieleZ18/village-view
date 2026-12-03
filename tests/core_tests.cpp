@@ -244,6 +244,7 @@ TEST_CASE("villageStats and conditions from a read snapshot") {
     CHECK(bar.starts_with("读到：床2/认1"));
     CHECK(bar.find("位0!") != std::string::npos);
     CHECK(bar.find("中心:") != std::string::npos);
+    CHECK(bar.find("| 傀儡1 |") != std::string::npos);
 }
 
 int main() {

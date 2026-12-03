@@ -76,7 +76,7 @@ Conditions evaluateConditions(VillageStats const& s) {
 std::string formatActionBar(VillageStats const& s, Conditions const& c, bool activated, int spawnable) {
     std::string nitwit = s.nitwits > 0 ? std::format("(傻{})", s.nitwits) : std::string();
     return std::format(
-        "读到：床{}/认{} 成{}{} 上班{}/{}≈{}% {} | {} | {} | 中心:§a读到§r",
+        "读到：床{}/认{} 成{}{} 上班{}/{}≈{}% {} | {} | {} | 傀儡{} | 中心:§a读到§r",
         s.beds,
         s.bedsClaimed,
         s.adults,
@@ -86,7 +86,8 @@ std::string formatActionBar(VillageStats const& s, Conditions const& c, bool act
         percent(s.worked, s.adults),
         c.allOk ? "§a✓够§r" : "§c✗差§r",
         activated ? "§a激活§r" : "§c未激活§r",
-        spawnable > 0 ? std::format("位{}", spawnable) : std::string("§c位0!§r")
+        spawnable > 0 ? std::format("位{}", spawnable) : std::string("§c位0!§r"),
+        s.defenders // golems on the village's list: the golem places in use (12-03)
     );
 }
 

@@ -11,6 +11,7 @@
 
 #include "core/Geometry.h"
 #include "core/Records.h"
+#include "core/VillageChanges.h"
 
 class Actor;
 class Level;
@@ -19,7 +20,9 @@ namespace vv {
 
 // Record-only. Never changes game state or cancels anything:
 // - claims.jsonl: claim changes, found by comparing every village's claim table once per server tick;
-// - golems.jsonl: iron golem spawns, handed over by GolemWatch (the spawn event, or found by looking every tick).
+// - golems.jsonl: iron golem spawns, handed over by GolemWatch (the spawn event, or found by looking every tick);
+// - villages.jsonl: each village when first seen, its centre moving (with whose bed is the new centre and that
+//   villager's place in the game's claim table and villager list) and golems joining or leaving its golem list.
 class Recorder {
 public:
     // onClaimsChanged runs on the server thread right after a change is recorded.
@@ -42,6 +45,7 @@ private:
     ::Level const*                             mLevel  = nullptr;
     int                                        mSettle = 0;
     std::unordered_map<std::int64_t, ClaimRow> mClaims;
+    std::unordered_map<std::string, VillageState> mVillageStates; // village uuid -> last look
 };
 
 } // namespace vv
