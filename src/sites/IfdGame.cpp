@@ -244,6 +244,26 @@ public:
         return {};
     }
 
+    [[nodiscard]] std::optional<VillageGolems> villageAround(BlockPos const& p) const override {
+        auto* pl = thePlayer();
+        if (!pl) return std::nullopt;
+        auto& manager = pl->getDimension().mVillageManager;
+        if (!manager) return std::nullopt;
+        for (auto const& [uuid, village] : manager->mVillages.get()) {
+            if (!village) continue;
+            auto const& b = village->mBounds.get();
+            if (p.x < b.min.x || p.x > b.max.x || p.y < b.min.y || p.y > b.max.y || p.z < b.min.z || p.z > b.max.z) continue;
+            VillageGolems v;
+            v.bounds = {
+                {b.min.x, b.min.y, b.min.z},
+                {b.max.x, b.max.y, b.max.z}
+            };
+            for (auto const& [id, data] : village->mDwellers.get()[1]) v.golems.push_back(id.rawID);
+            return v;
+        }
+        return std::nullopt;
+    }
+
     [[nodiscard]] std::optional<nlohmann::json> load(std::string_view name) const override {
         return readJsonFile(worldFile(mDataDir, mWorldName, std::string(name) + ".json"));
     }

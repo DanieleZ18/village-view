@@ -29,12 +29,14 @@ inline constexpr Zone kZone_r2 = {2960, 250, 40, 80, 90, 80};
 inline constexpr Zone kZone_r3 = {2960, 250, 120, 80, 90, 80};
 inline constexpr Zone kZone_t = {2960, 250, -200, 80, 90, 80};
 inline constexpr Zone kZone_r4 = {2960, 250, 200, 80, 90, 80};   // R4 村民安不安全（只有 mod 有）
+inline constexpr Zone kZone_t8 = {2960, 250, -200, 200, 90, 80};   // T8 铁傀儡送多远不占名额（只有 mod 有）
 inline constexpr Go kGo_r1 = {{3012.5, 284, -33.5}, {3012.5, 284.5, 0.5}};
 inline constexpr Go kGo_r2 = {{3000.5, 318, 80.5}, {3000.5, 286, 80.6}};
 inline constexpr Go kGo_r3 = {{3000.5, 318, 160.5}, {3000.5, 286, 160.6}};
 inline constexpr Go kGo_t = {{3000.5, 300, -184.5}, {3000.5, 286, -160.5}};
 inline constexpr Go kGo_t_top = {{3000.5, 306, -159.5}, {3000.5, 286, -159.4}};
 inline constexpr Go kGo_r4 = {{3012.5, 298, 216.5}, {3012.5, 287, 240.5}};
+inline constexpr Go kGo_t8 = {{3060.5, 300, -184.5}, {3060.5, 286, -159.5}};
 inline constexpr int kR1Z = 0;
 inline constexpr Pit kR1Pits[] = {{'A', 2988, 282}, {'B', 3000, 282}, {'C', 3012, 281}, {'D', 3024, 282}, {'E', 3036, 282}};
 inline constexpr Cell kR3Spots3[] = {{2978, 153}, {2992, 153}, {2985, 167}};
@@ -603,6 +605,18 @@ inline constexpr std::string_view kR4Clear[] = {
     R"c(kill @e[type=iron_golem,x=2991,y=285,z=231,dx=42,dy=10,dz=18])c",
     R"c(kill @e[type=item,x=2991,y=285,z=231,dx=42,dy=10,dz=18])c",
     R"c(fill 2991 285 231 3033 295 249 air)c",
+};
+
+inline constexpr std::string_view kT8Build[] = {
+    R"c(fill 3011 286 -163 3105 288 -157 air)c",
+    R"c(fill 3011 286 -163 3105 286 -157 glass)c",
+    R"c(fill 3011 287 -163 3105 288 -163 glass)c",
+    R"c(fill 3011 287 -157 3105 288 -157 glass)c",
+    R"c(fill 3106 287 -163 3106 288 -157 glass)c",
+};
+
+inline constexpr std::string_view kT8Clear[] = {
+    R"c(fill 3011 286 -163 3106 288 -157 air)c",
 };
 
 } // namespace vv::ifd::data

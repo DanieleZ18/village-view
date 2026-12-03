@@ -32,6 +32,11 @@ struct CenterBed {
     std::optional<BlockPos> villageCenter;   // centre block of that villager's village (box centre, floored)
 };
 
+struct VillageGolems {
+    RealBox                   bounds;
+    std::vector<std::int64_t> golems; // the village's golem list: the golem places in use
+};
+
 class World {
 public:
     virtual ~World() = default;
@@ -48,6 +53,7 @@ public:
                  entities(std::string_view type, Vec3 const& center, double radius) const = 0;
     virtual void remove(std::int64_t id)                                       = 0; // gone without dying or dropping
     [[nodiscard]] virtual CenterBed centerBed(BlockPos const& head) const      = 0;
+    [[nodiscard]] virtual std::optional<VillageGolems> villageAround(BlockPos const& p) const = 0; // village whose box holds p
     [[nodiscard]] virtual std::optional<nlohmann::json> load(std::string_view name) const = 0; // this world's <name>.json
     virtual void save(std::string_view name, nlohmann::json const& value)               = 0;
     virtual void append(std::string_view stream, nlohmann::json const& value)           = 0; // this world's <stream>.jsonl
@@ -158,6 +164,12 @@ private:
     void go(std::string const& zone, std::optional<Vec3> src);
     void back(std::optional<Vec3> src);
 
+    // T8: how far a golem must go before it stops taking a golem place (12-03)
+    void t8Start(std::optional<Vec3> src);
+    void t8Capture(std::int64_t id, Vec3 const& at);
+    void t8Move();
+    void t8Second();
+
     void second(); // once a second
 
     World& mW;
@@ -194,6 +206,17 @@ private:
     int                    mFillGen  = 0;
 
     std::optional<Auto> mAuto;
+
+    struct T8 {
+        bool          waiting    = true;  // for the test village's next golem
+        bool          listedOnce = false; // seen on the village's golem list at least once
+        std::int64_t  id         = 0;
+        int           step    = 0;    // index into the distances
+        std::uint64_t movedAt = 0;
+        double        edge    = 0;    // east edge of the village box
+        Vec3          at;             // where the golem was last seen
+    };
+    std::optional<T8> mT8;
 
     std::multimap<std::uint64_t, std::function<void()>> mTimers;
     std::uint64_t                                       mNextSecond = 0;

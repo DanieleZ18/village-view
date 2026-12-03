@@ -16,6 +16,7 @@
 #include <sstream>
 #include <tuple>
 
+#include "core/VillageChanges.h"
 #include "sites/IfdData.h"
 #include "sites/IfdLogic.h"
 
@@ -61,6 +62,12 @@ public:
     std::vector<std::pair<std::int64_t, Vec3>>                          spawnEvents; // delivered next tick, like the mod's queue
     std::vector<std::pair<std::int64_t, std::string>>                   dieEvents;
     Sites*                                                              sites = nullptr;
+    std::set<std::int64_t>                                              listed; // the village's golem list
+    vv::RealBox villageBox{
+        {TX - 32.0, 270.0, TZ - 32.0},
+        {TX + 32.0, 294.0, TZ + 32.0}
+    };
+    static constexpr double kFakeLeave = 20; // fake rule: a golem leaves the list this far outside the box
 
     // mulberry32, as in smoke.mjs
     double rand() {
@@ -95,6 +102,7 @@ public:
         auto id = nextId++;
         ents[id] = {type, p};
         if (type == GOLEM) spawnEvents.emplace_back(id, p);
+        if (type == GOLEM && inVillage(p)) listed.insert(id);
         return id;
     }
     void kill(std::int64_t id, std::string const& cause) {
@@ -102,6 +110,7 @@ public:
         if (it == ents.end()) return;
         bool golem = it->second.type == GOLEM;
         ents.erase(it);
+        listed.erase(id);
         if (golem) dieEvents.emplace_back(id, cause);
     }
 
@@ -121,7 +130,16 @@ public:
         }
         return out;
     }
-    void remove(std::int64_t id) override { ents.erase(id); }
+    void remove(std::int64_t id) override {
+        ents.erase(id);
+        listed.erase(id);
+    }
+    [[nodiscard]] std::optional<vv::ifd::VillageGolems> villageAround(BlockPos const& p) const override {
+        auto const& b = villageBox;
+        if (count(VILLAGER) == 0 || p.x < b.min.x || p.x > b.max.x || p.y < b.min.y || p.y > b.max.y || p.z < b.min.z || p.z > b.max.z)
+            return std::nullopt;
+        return vv::ifd::VillageGolems{b, {listed.begin(), listed.end()}};
+    }
     [[nodiscard]] vv::ifd::CenterBed centerBed(BlockPos const& head) const override {
         if (getB(head.x, head.y, head.z) != "minecraft:bed" || count(VILLAGER) == 0) return {};
         return {true, head};
@@ -134,6 +152,18 @@ public:
     void append(std::string_view s, nlohmann::json const& v) override { streams[std::string(s)].push_back(v); }
     [[nodiscard]] std::string clock() const override { return "12:00"; }
     [[nodiscard]] std::string today() const override { return "2026-12-02"; }
+
+    static std::map<std::string, std::string> selector(std::string const& c) {
+        std::map<std::string, std::string> kv;
+        auto                               open = c.find('['), close = c.find(']');
+        if (open != std::string::npos && close != std::string::npos) {
+            std::stringstream in(c.substr(open + 1, close - open - 1));
+            for (std::string part; std::getline(in, part, ',');) {
+                if (auto eq = part.find('='); eq != std::string::npos) kv[part.substr(0, eq)] = part.substr(eq + 1);
+            }
+        }
+        return kv;
+    }
 
     bool run(std::string const& c) override {
         auto a = words(c);
@@ -162,14 +192,7 @@ public:
             return true;
         }
         if (a[0] == "kill") {
-            std::map<std::string, std::string> kv;
-            auto                               open = c.find('['), close = c.find(']');
-            if (open != std::string::npos && close != std::string::npos) {
-                std::stringstream in(c.substr(open + 1, close - open - 1));
-                for (std::string part; std::getline(in, part, ',');) {
-                    if (auto eq = part.find('='); eq != std::string::npos) kv[part.substr(0, eq)] = part.substr(eq + 1);
-                }
-            }
+            auto kv = selector(c);
             auto g    = [&](char const* k) { return kv.contains(k) ? std::stod(kv[k]) : 0.0; };
             auto type = kv.contains("type") ? "minecraft:" + kv["type"] : std::string();
             std::vector<std::int64_t> hit;
@@ -190,6 +213,24 @@ public:
         if (a[0] == "weather" || a[0] == "gamerule") return true;
         if (a[0] == "tp" && a.size() >= 5 && a[1] == "@s") {
             pl = {num(2), num(3), num(4)};
+            return true;
+        }
+        if (a[0] == "tp" && a.size() >= 5 && a[1].starts_with("@e[")) {
+            auto kv   = selector(c);
+            auto type = "minecraft:" + kv["type"];
+            Vec3 c0{std::stod(kv["x"]), std::stod(kv["y"]), std::stod(kv["z"])};
+            double r = std::stod(kv["r"]);
+            Ent*   best = nullptr;
+            double bestD = r;
+            for (auto& [id, e] : ents) {
+                double dd = std::hypot(e.pos.x - c0.x, e.pos.y - c0.y, e.pos.z - c0.z);
+                if (e.type == type && dd <= bestD) {
+                    best  = &e;
+                    bestD = dd;
+                }
+            }
+            if (!best) return false;
+            best->pos = {num(2), num(3), num(4)};
             return true;
         }
         if (a[0] == "scoreboard" && a.size() >= 3) {
@@ -249,8 +290,12 @@ public:
             while (!deaths.empty() && deaths.begin()->first <= t) {
                 auto [id, cause] = deaths.begin()->second;
                 deaths.erase(deaths.begin());
-                kill(id, cause);
+                if (auto it = ents.find(id); it != ents.end() && inVillage(it->second.pos)) kill(id, cause);
             }
+            std::erase_if(listed, [&](std::int64_t id) {
+                auto it = ents.find(id);
+                return it == ents.end() || vv::boxDistance(villageBox, it->second.pos) > kFakeLeave;
+            });
             flush();
             sites->onTick();
             simTick();
@@ -527,7 +572,7 @@ TEST_CASE("ifd sites: go remembers where you came from; unknown names are report
     s.command("t_nope", w.pl);
     CHECK(w.seen("不认识的指令：t_nope"));
     CHECK(std::find(Sites::names().begin(), Sites::names().end(), "t_p5") != Sites::names().end());
-    CHECK_EQ(Sites::names().size(), 55u);
+    CHECK_EQ(Sites::names().size(), 60u);
 }
 
 TEST_CASE("ifd sites: R4 builds the villager safety stand; building again replaces the test villagers") {
@@ -554,5 +599,38 @@ TEST_CASE("ifd sites: R4 builds the villager safety stand; building again replac
     s.command("r4_clear", w.pl);
     CHECK_EQ(w.count(VILLAGER), 0);
     CHECK_EQ(w.getB(3015, P + 6, 240), "minecraft:air");
+    CHECK(w.unknown.empty());
+}
+
+TEST_CASE("ifd sites: T8 catches a test village golem and moves it out until it leaves the golem list") {
+    FakeWorld w; // fake rule: a golem leaves the list 20 blocks outside the village box
+    Sites     s(w);
+    w.sites  = &s;
+    auto cmd = [&](char const* n) { s.command(n, w.pl); };
+    cmd("go_t");
+    cmd("t_build");
+    cmd("t_v30");
+    w.advance(20 * 200, [&] { return w.seen("放完了：30 个村民"); });
+    cmd("t_work");
+    cmd("go_t8");
+    CHECK(std::abs(w.pl.x - 3060.5) < 0.01);
+    cmd("t8_build");
+    CHECK_EQ(w.getB(3050, P, TZ), "minecraft:glass");
+    CHECK_EQ(w.getB(3050, P + 1, TZ - 3), "minecraft:glass");
+    cmd("t8_start");
+    CHECK(w.seen("T8 开始"));
+    w.advance(20L * 60 * 40, [&] { return w.seen("离开名额了") || w.seen("T8 停了") || w.seen("还占着名额"); });
+    CHECK(w.seen("抓到一只"));
+    CHECK(w.seen("铁傀儡在村庄盒子外 16 格了"));
+    CHECK(w.seen("铁傀儡在村庄盒子外 24 格了"));
+    CHECK(!w.seen("铁傀儡在村庄盒子外 32 格了"));
+    CHECK(w.seen("离开名额了：铁傀儡在村庄盒子外 24.5 格"));
+    bool recorded = std::any_of(w.streams["tests"].begin(), w.streams["tests"].end(), [](auto const& r) {
+        return r.value("kind", "") == "t8" && r.value("step", 0) == 24 && r.value("left", false);
+    });
+    CHECK(recorded);
+    cmd("t8_clear");
+    CHECK_EQ(w.getB(3050, P, TZ), "minecraft:air");
+    for (auto const& l : w.log) CHECK(!has(l, "出错了") && !has(l, "全失败了"));
     CHECK(w.unknown.empty());
 }
