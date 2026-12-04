@@ -1,8 +1,10 @@
 #include "game/VillageView.h"
 
+#include <algorithm>
 #include <cmath>
 #include <fstream>
 #include <limits>
+#include <string>
 #include <unordered_map>
 
 #include <nlohmann/json.hpp>
@@ -18,6 +20,7 @@
 #include "mc/world/actor/ActorDefinitionIdentifier.h"
 #include "mc/world/actor/player/Player.h"
 #include "mc/world/level/BlockSource.h"
+#include "mc/world/Minecraft.h"
 #include "mc/world/level/Level.h"
 #include "mc/world/level/dimension/Dimension.h"
 
@@ -161,6 +164,22 @@ void VillageView::updateGrid(::Dimension& dimension, BlockBox const& spawn) {
 
 void VillageView::onTick(::Level& level) {
     ++mTicks;
+    if (mSkipLeft) { // fast-forward: back to speed 1 after the asked game time, whether the display is on or not
+        auto now = currentTick(level);
+        if (!mSkipFrom) mSkipFrom = now;
+        if (now >= mSkipFrom + mSkipLeft) {
+            auto minutes = mSkipLeft / 1200;
+            mSkipLeft    = 0;
+            mSkipFrom    = 0;
+            mSpeed       = 1;
+            if (auto mc = ll::service::getMinecraft(false)) mc->setSimTimeScale(1.0f);
+            level.forEachPlayer([&](::Player& player) {
+                player.sendMessage("§e[village-view] 快进完了：过了 " + std::to_string(minutes) + " 分钟游戏时间，回到 1 倍§r");
+                return true;
+            });
+            mDirty = true;
+        }
+    }
     if (!mEnabled) return;
     if (!mDirty && mTicks % kDrawEvery != 0) return;
     mDirty = false;
@@ -210,7 +229,7 @@ void VillageView::draw(::Level& level, ::Player& player, Frame const& f) {
         sendActionBar(
             player,
             (f.village ? formatActionBar(f.stats, f.cond, f.activated, static_cast<int>(mGrid.size())) : std::string("读到：附近没有村庄"))
-                + (mSpeed != 1 ? " | §e×" + std::to_string(mSpeed) + "§r" : std::string())
+                + (mSpeed != 1 ? " | §e×" + std::to_string(mSpeed) + (mSkipLeft ? " 剩" + std::to_string((mSkipFrom + mSkipLeft - std::min(mSkipFrom + mSkipLeft, currentTick(level)) + 1199) / 1200) + "分" : std::string()) + "§r" : std::string())
         );
     }
 }

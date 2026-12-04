@@ -195,6 +195,11 @@ struct SpeedParams {
     int times = 1;
 };
 
+struct SkipParams {
+    int minutes = 60;
+    int times   = 10;
+};
+
 void registerServerCommands(JsonlSink& sink, VillageView& view) {
     auto& command = ll::command::CommandRegistrar::getInstance(false)
                         .getOrCreateCommand("vv", "village-view", CommandPermissionLevel::Any);
@@ -271,6 +276,7 @@ void registerServerCommands(JsonlSink& sink, VillageView& view) {
     // Game speed (12-04): the game's own simulation time scale, so that long tests need less waiting. The rules of a
     // tick are not touched; only how many ticks run per second. A new world always starts at 1.
     view.setSpeed(1);
+    view.setSkipTicks(0);
     if (auto mc = ll::service::getMinecraft(false)) mc->setSimTimeScale(1.0f);
     command.overload<SpeedParams>().text("speed").required("times").execute(
         [&view](::CommandOrigin const&, ::CommandOutput& output, SpeedParams const& p) {
@@ -285,7 +291,26 @@ void registerServerCommands(JsonlSink& sink, VillageView& view) {
             }
             mc->setSimTimeScale(static_cast<float>(p.times));
             view.setSpeed(p.times);
+            view.setSkipTicks(0);
             output.success("[village-view] 游戏速度 ×{}", p.times);
+        }
+    );
+    // Fast-forward so many minutes of game time at so many times the speed, then back to 1 by itself.
+    command.overload<SkipParams>().text("skip").required("minutes").required("times").execute(
+        [&view](::CommandOrigin const&, ::CommandOutput& output, SkipParams const& p) {
+            if (p.minutes < 1 || p.minutes > 600 || p.times < 2 || p.times > 20) {
+                output.error("{}", "[village-view] 分钟数要 1～600，倍数要 2～20");
+                return;
+            }
+            auto mc = ll::service::getMinecraft(false);
+            if (!mc) {
+                output.error("{}", "[village-view] 读不到游戏");
+                return;
+            }
+            mc->setSimTimeScale(static_cast<float>(p.times));
+            view.setSpeed(p.times);
+            view.setSkipTicks(static_cast<std::uint64_t>(p.minutes) * 1200);
+            output.success("[village-view] 快进 {} 分钟游戏时间（×{}），到了自己回到 1 倍；中途要停输 /vv speed 1", p.minutes, p.times);
         }
     );
 }

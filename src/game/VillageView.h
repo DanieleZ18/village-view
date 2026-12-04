@@ -40,6 +40,8 @@ public:
     void                setSimDistance(int distance);
     void                setSpeed(int times) { mSpeed = times; } // shown on the action bar when not 1 (set by /vv speed)
     [[nodiscard]] int   speed() const { return mSpeed; }
+    // Fast-forward: back to speed 1 once this many game ticks have passed (0 = no end). Set together with setSpeed.
+    void                setSkipTicks(std::uint64_t ticks) { mSkipLeft = ticks, mSkipFrom = 0; }
     [[nodiscard]] int   simDistance() const { return mSim; }
     std::size_t         clearGolems();
     void                addGolem(Vec3 const& feet); // a golem spawn (from GolemWatch), drawn red
@@ -70,6 +72,8 @@ private:
     bool                    mEnabled = false;
     int                     mSim     = 4;
     int                     mSpeed   = 1; // game speed, not saved: every world starts at 1
+    std::uint64_t           mSkipLeft = 0; // game ticks to fast-forward; 0 = none
+    std::uint64_t           mSkipFrom = 0; // tick the fast-forward started at (0 = not started yet)
     ViewToggles             mToggles;
     bool                    mDirty     = true;
     bool                    mGridDirty = true;
