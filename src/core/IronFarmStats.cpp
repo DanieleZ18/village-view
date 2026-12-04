@@ -295,7 +295,7 @@ std::string counterSummary(Counter const& c, std::uint64_t now) {
     for (auto const& [k, v] : c.causes) causeParts.push_back(std::format("{} {}", k, v));
     std::string causes = causeParts.empty() ? std::string("无") : join(causeParts, "、");
 
-    std::string first = c.first ? "第一只在 " + fmtDur(static_cast<double>(*c.first - c.t0) / 20) + " 后" : std::string("第一只还没刷出");
+    std::string first = c.first ? "第一只在 " + fmtDur(static_cast<double>(*c.first - c.t0) / 20) + "后" : std::string("第一只还没刷出");
     std::string perH  = h >= 1.0 / 12 ? std::format("每小时 {} 只、铁锭 {} 个", jsRound(c.spawned / h), jsRound(iron / h))
                                       : std::string("挂满 5 分钟才算每小时");
 
