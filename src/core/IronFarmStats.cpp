@@ -151,6 +151,8 @@ std::string tHead(std::string const& label, int size, bool wet) {
             continue;
         } else if (part == "拆了中心床") {
             broke = true;
+        } else if (part.find("灵魂营火") != std::string::npos) { // 12-05, before the plain campfire it contains
+            kill = "灵魂营火";
         } else if (part.find("营火") != std::string::npos) {
             kill = "营火";
         } else if (part.find("清掉") != std::string::npos) {
@@ -169,6 +171,7 @@ std::string tHead(std::string const& label, int size, bool wet) {
         what.push_back("方块");
     } else if (tag == "T4" || tag == "T6") {
         if (!vill.empty()) what.push_back(vill);
+        if (kill == "灵魂营火") what.push_back(kill); // T6 runs a campfire and a soul campfire segment per villager count
     } else {
         if (!vill.empty()) what.push_back(vill);
         if (size != 19 || !wet) what.push_back(plat);

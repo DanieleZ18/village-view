@@ -1,7 +1,8 @@
 // The iron farm test sites (src/sites/IfdLogic) in a fake world: a port of the workbench pack's smoke test (tools/smoke.mjs, 1.3.2)
 // plus checks on the site data. The fake world knows only block names, entities and the few vanilla commands the sites run.
 // Iron golems spawn on the platform layer with a 1/700 chance per tick (the rate the iron farm episode measured, #26),
-// one per 10 villagers (#27), and die 15 s (lava) or 50 s (campfire) later; setblock/fill that change nothing fail.
+// one per 10 villagers (#27), and die 15 s (lava), 25 s (soul campfire) or 50 s (campfire) later; setblock/fill that change
+// nothing fail.
 // None of this is the game's rule: the run shows that the flow goes through without errors. In-game results come from in-game tests.
 
 #include "check.h"
@@ -163,6 +164,8 @@ public:
         if (getB(head.x, head.y, head.z) != "minecraft:bed" || count(VILLAGER) == 0) return {};
         return {true, head};
     }
+    std::function<std::vector<vv::VillageSnapshot>()> villagesRule; // a test's own fake village table (T10)
+    [[nodiscard]] std::vector<vv::VillageSnapshot> villages() const override { return villagesRule ? villagesRule() : std::vector<vv::VillageSnapshot>{}; }
     [[nodiscard]] std::optional<nlohmann::json> load(std::string_view name) const override {
         auto it = store.find(std::string(name));
         return it == store.end() ? std::nullopt : std::optional<nlohmann::json>(it->second);
@@ -306,8 +309,9 @@ public:
         auto under = getB(TX + dx, P, TZ + dz);
         if (under != "minecraft:stone_bricks" && under != "minecraft:gold_block") return;
         auto id   = spawn(GOLEM, {TX + dx + 0.5, P + 1.0, TZ + dz + 0.5});
-        bool fire = getB(TX, P - 2, TZ) == "minecraft:campfire";
-        deaths.emplace(t + (fire ? 1000 : 300), std::make_pair(id, std::string(fire ? "fire" : "lava")));
+        auto pit  = getB(TX, P - 2, TZ);
+        bool fire = pit == "minecraft:campfire", soul = pit == "minecraft:soul_campfire";
+        deaths.emplace(t + (fire ? 1000 : soul ? 500 : 300), std::make_pair(id, std::string(fire || soul ? "fire" : "lava")));
     }
     void flush() {
         auto sp = std::move(spawnEvents);
@@ -435,21 +439,26 @@ TEST_CASE("ifd sites: the whole test village flow in the fake world (smoke.mjs)"
     // Auto run a; the player leaves the stand for 2 minutes in segment 2.
     auto k0 = w.log.size();
     cmd("t_auto_a");
-    CHECK(w.seen("自动跑开始", k0));
-    CHECK(w.board.contains("自动·共几段") && w.board["自动·共几段"] == 5);
-    w.advance(20 * 60 * 60, [&] { return w.seen("第 2/5 段开始", k0); });
+    CHECK(w.seen("自动跑开始：T4、T6，村民 30→20→10，岩浆、营火、灵魂营火，一共 7 段，每段 25 只或 20 分钟", k0));
+    CHECK(w.board.contains("自动·共几段") && w.board["自动·共几段"] == 7);
+    w.advance(20 * 60 * 60, [&] { return w.seen("第 2/7 段开始", k0); });
     w.advance(20 * 60 * 3);
     w.pl = {3000.5, 300, -100};
     w.advance(20 * 120);
     cmd("go_t");
-    bool doneA  = w.advance(20L * 60 * 60 * 3, [&] { return w.seen("自动跑完了", k0); });
+    bool doneA  = w.advance(20L * 60 * 60 * 4, [&] { return w.seen("自动跑完了", k0); });
     auto linesA = w.startingWith({"T4 ", "T6 "}, k0);
     CHECK(doneA);
-    CHECK_EQ(linesA.size(), 5u);
+    CHECK_EQ(linesA.size(), 7u);
     CHECK(w.seen("人离开看台了", k0) && w.seen("回到看台了", k0));
     CHECK(std::any_of(linesA.begin(), linesA.end(), [](auto const& l) { return has(l, "暂停了 "); }));
+    // Segments 3 and 7 burn on a soul campfire; the chat line tells them from the campfire ones.
+    CHECK(linesA.size() == 7u && linesA[2].starts_with("T6 30 个村民，灵魂营火：") && linesA[1].starts_with("T6 30 个村民："));
+    CHECK(linesA.size() == 7u && linesA[6].starts_with("T6 10 个村民，灵魂营火："));
+    CHECK(w.seen("第 3/7 段开始：T6 30 个村民，灵魂营火", k0));
     CHECK_EQ(w.count(VILLAGER), 10);
-    CHECK_EQ(w.getB(TX, P - 2, TZ), "minecraft:campfire");
+    CHECK_EQ(w.getB(TX, P - 2, TZ), "minecraft:soul_campfire");
+    CHECK(has(w.states[{TX, P - 2, TZ}], "\"extinguished\"=false"));
     CHECK(!w.board.contains("自动·共几段"));
 
     // Auto run b, from above.
@@ -471,7 +480,8 @@ TEST_CASE("ifd sites: the whole test village flow in the fake world (smoke.mjs)"
     // Results and gold maps.
     k0 = w.log.size();
     cmd("t_show");
-    CHECK(w.seen("测试村结果一共 14 段", k0));
+    CHECK(w.seen("测试村结果一共 16 段", k0));
+    CHECK(w.seen("自动跑现在每段 25 只或 20 分钟", k0));
     k0          = w.log.size();
     int maxGold = 0;
     cmd("t_maps");
@@ -482,8 +492,8 @@ TEST_CASE("ifd sites: the whole test village flow in the fake world (smoke.mjs)"
     CHECK(w.seen("金块图放完了", k0));
     CHECK(maxGold >= 5);
     CHECK_EQ(w.countBlocks("minecraft:gold_block"), 0);
-    CHECK(w.store.contains("results") && w.store["results"].size() == 14u);
-    CHECK_EQ(w.streams["tests"].size(), 14u);
+    CHECK(w.store.contains("results") && w.store["results"].size() == 16u);
+    CHECK_EQ(w.streams["tests"].size(), 16u);
     CHECK(w.streams["tests"].back().value("day", "") == "2026-12-02");
 
     // Manual: campfire, lava, platform.
@@ -509,7 +519,7 @@ TEST_CASE("ifd sites: the whole test village flow in the fake world (smoke.mjs)"
     CHECK(w.seen("中心床拆过了", k0));
     k0 = w.log.size();
     cmd("t_show");
-    CHECK(w.seen("测试村结果一共 15 段", k0));
+    CHECK(w.seen("测试村结果一共 17 段", k0));
     auto verdict = w.startingWith({"中心在不在枕头上"}, k0);
     CHECK(verdict.size() == 1u && has(verdict[0], "测试村摆对了"));
 
@@ -518,7 +528,7 @@ TEST_CASE("ifd sites: the whole test village flow in the fake world (smoke.mjs)"
         Sites again(w);
         k0 = w.log.size();
         again.command("t_show", w.pl);
-        CHECK(w.seen("测试村结果一共 15 段", k0));
+        CHECK(w.seen("测试村结果一共 17 段", k0));
     }
 
     // R1 once through (only that it reports).
@@ -606,7 +616,7 @@ TEST_CASE("ifd sites: go remembers where you came from; unknown names are report
     s.command("t_nope", w.pl);
     CHECK(w.seen("不认识的指令：t_nope"));
     CHECK(std::find(Sites::names().begin(), Sites::names().end(), "t_p5") != Sites::names().end());
-    CHECK_EQ(Sites::names().size(), 70u);
+    CHECK_EQ(Sites::names().size(), 79u);
 }
 
 TEST_CASE("ifd sites: R4 builds the villager safety stand; building again replaces the test villagers") {
@@ -626,6 +636,13 @@ TEST_CASE("ifd sites: R4 builds the villager safety stand; building again replac
     CHECK_EQ(w.getB(3015, P + 4, 240), "minecraft:air");          // Y123
     CHECK_EQ(w.getB(3015, P + 5, 240), "minecraft:stone_bricks"); // platform (Y124)
     CHECK_EQ(w.getB(3015, P + 6, 240), "minecraft:water");        // water on it (Y125)
+    // R5's lightning rods stand on the floor south of the lightning cell (12-05): touching it, then 2, 4, 6 blocks apart.
+    CHECK_EQ(w.getB(3015, P + 1, 241), "minecraft:glass");
+    for (int z : {242, 244, 246, 248}) {
+        CHECK_EQ(w.getB(3015, P, z), "minecraft:stone_bricks");
+        CHECK_EQ(w.getB(3015, P + 1, z), "minecraft:air");
+        CHECK_EQ(w.getB(3015, P + 2, z), "minecraft:air");
+    }
     w.spawn("minecraft:witch", {3015.5, P + 1.0, 240.5});         // a test villager struck by lightning
     s.command("r4_build", w.pl);
     CHECK_EQ(w.count(VILLAGER), 4);
@@ -1108,5 +1125,276 @@ TEST_CASE("ifd sites: T9 lays the blocks, counts by column, adds the T9 segments
     CHECK(w.seen("金块图放完了", k0));
     CHECK_EQ(w.getB(TX - 6, P + 1, TZ - 6), std::string("minecraft:air"));
     for (auto const& l : w.log) CHECK(!has(l, "不认识的指令") && !has(l, "全失败了"));
+    CHECK(w.unknown.empty());
+}
+
+// ---------- 12-05: help, long auto runs, soul campfire by hand ----------
+
+TEST_CASE("ifd sites: help lists every site in seven lines, R4 and T8 included") {
+    FakeWorld w;
+    Sites     s(w);
+    w.sites = &s;
+    s.command("help", w.pl);
+    CHECK_EQ(w.log.size(), 7u);
+    std::string all;
+    for (auto const& l : w.log) all += l + "\n";
+    // Every /ifd name is in the help, except the t_p sizes (listed) and go_t_top's prefix twins.
+    for (auto const& n : Sites::names()) {
+        if (n == "help") continue;
+        if (!has(all, n)) std::printf("    not in help: %s\n", n.c_str());
+        CHECK(has(all, n));
+    }
+}
+
+TEST_CASE("ifd sites: t_long makes every auto run segment 100 golems or 80 minutes, kept after leaving the world") {
+    FakeWorld w;
+    Sites     s(w);
+    w.sites  = &s;
+    auto cmd = [&](char const* n) { s.command(n, w.pl); };
+    cmd("go_t");
+    cmd("t_build");
+    cmd("t_v30");
+    w.advance(20 * 200, [&] { return w.seen("30 个村民放完了"); });
+    cmd("t_work");
+    w.advance(20 * 60 * 30, [&] { return w.seen("刷出第一只了"); });
+
+    auto k0 = w.log.size();
+    cmd("t_long");
+    CHECK(w.seen("自动跑改成每段 100 只或 80 分钟", k0));
+    CHECK(w.store["ifd"].value("long", false));
+    {
+        Sites again(w); // leaving and coming back: still long
+        w.sites = &again;
+        k0      = w.log.size();
+        again.command("t_show", w.pl);
+        CHECK(w.seen("自动跑现在每段 100 只或 80 分钟", k0));
+        w.sites = &s;
+    }
+
+    k0 = w.log.size();
+    cmd("t_auto_a");
+    CHECK(w.seen("一共 7 段，每段 100 只或 80 分钟", k0));
+    k0 = w.log.size();
+    cmd("t_long"); // not while running
+    CHECK(w.seen("正在自动跑，先输 t_auto_stop", k0));
+    w.advance(20L * 60 * 90, [&] { return w.seen("第 2/7 段开始"); });
+    CHECK(w.seen("第 2/7 段开始"));
+    auto first = vv::ifd::resultFromJson(w.store["results"].back());
+    CHECK(first.label.starts_with("T4｜村民 30"));
+    CHECK(first.spawned == 100 || first.sec >= 80 * 60);
+    CHECK(first.spawned > 25);
+    cmd("t_auto_stop");
+
+    k0 = w.log.size();
+    cmd("t_long");
+    CHECK(w.seen("自动跑改回每段 25 只或 20 分钟", k0));
+    CHECK(!w.store["ifd"].value("long", true));
+    w.pl = {100.5, 64, -20.5};
+    cmd("go_r2"); // the remembered way back sits in the same file and keeps the setting
+    CHECK(w.store["ifd"].contains("back") && !w.store["ifd"].value("long", true));
+    CHECK(w.unknown.empty());
+}
+
+TEST_CASE("ifd sites: t_soul lays a lit soul campfire in the hole by hand; a manual segment names it") {
+    FakeWorld w;
+    Sites     s(w);
+    w.sites  = &s;
+    auto cmd = [&](char const* n) { s.command(n, w.pl); };
+    cmd("go_t");
+    cmd("t_build");
+    cmd("t_soul");
+    CHECK(w.seen("洞底换成灵魂营火了"));
+    for (int dx = -1; dx <= 1; ++dx)
+        for (int dz = -1; dz <= 1; ++dz) {
+            CHECK_EQ(w.getB(TX + dx, P - 2, TZ + dz), "minecraft:soul_campfire");
+            CHECK_EQ(w.getB(TX + dx, P - 1, TZ + dz), "minecraft:air");
+        }
+    auto k0 = w.log.size();
+    cmd("t_start");
+    CHECK(w.seen("开始计时：0 个村民，19×19 带水，灵魂营火", k0));
+    cmd("t_stop");
+    CHECK(w.seen("0 个村民，灵魂营火：0 秒 0 只", k0));
+    cmd("t_lava");
+    CHECK_EQ(w.getB(TX, P - 1, TZ), "minecraft:lava");
+    CHECK_EQ(w.getB(TX, P - 2, TZ), "minecraft:polished_andesite_slab");
+    CHECK(w.unknown.empty());
+}
+
+// ---------- T10: how far away another village stays apart (12-05) ----------
+
+namespace {
+
+// T10's fake rule (not the game's): every bed of the test village is held by one of its villagers, in pod order; an outpost
+// villager that has stood 100 ticks holds its bed and brewing stand; an outpost bed 96 or fewer blocks east of the centre bed
+// joins the test village (its box stretches to the bed), farther ones make a village of their own around the bed.
+struct T10Rule {
+    FakeWorld&                            w;
+    std::map<std::int64_t, std::uint64_t> born;
+
+    std::vector<vv::VillageSnapshot> operator()() {
+        vv::VillageSnapshot test;
+        test.id     = "test";
+        test.bounds = w.villageBox;
+        std::vector<std::int64_t> pods;
+        for (auto const& [id, e] : w.ents) {
+            if (e.type == VILLAGER && FakeWorld::inVillage(e.pos)) pods.push_back(id);
+        }
+        std::size_t k = 0;
+        for (auto const& [key, type] : w.blocks) {
+            auto [x, y, z] = key;
+            if (type != "minecraft:bed" || y != d::kBedY || std::abs(x - TX) > 16) continue;
+            vv::PoiInfo p;
+            p.pos  = {x, y, z};
+            p.kind = 0;
+            if (k < pods.size()) p.ownerId = pods[k++];
+            test.pois.push_back(p);
+        }
+        for (auto id : pods) {
+            vv::VillagerInfo v;
+            v.id   = id;
+            v.role = 0;
+            test.villagers.push_back(v);
+        }
+        std::vector<vv::VillageSnapshot> out;
+        for (std::size_t i = 0; i < std::size(d::kT10Dists); ++i) {
+            auto const& pod = d::kT10Pods[i];
+            for (auto const& [id, e] : w.ents) {
+                if (e.type != VILLAGER || std::abs(e.pos.x - (pod.x + 0.5)) > 0.6 || std::abs(e.pos.z - (pod.z + 0.5)) > 0.6) continue;
+                born.try_emplace(id, w.t);
+                if (w.t - born[id] < 100) continue;
+                auto const& b = d::kT10Beds[i];
+                auto const& j = d::kT10Jobs[i];
+                vv::PoiInfo bed, job;
+                bed.pos     = {b.x, b.y, b.z};
+                bed.kind    = 0;
+                bed.ownerId = id;
+                job.pos     = {j.x, j.y, j.z};
+                job.kind    = 2;
+                job.ownerId = id;
+                vv::VillagerInfo v;
+                v.id   = id;
+                v.role = 0;
+                if (d::kT10Dists[i] <= 96) {
+                    test.bounds.max.x = b.x + 1;
+                    test.pois.push_back(bed);
+                    test.pois.push_back(job);
+                    test.villagers.push_back(v);
+                } else {
+                    vv::VillageSnapshot o;
+                    o.id     = "outpost";
+                    o.bounds = {
+                        {b.x - 32.0, b.y - 12.0, b.z - 32.0},
+                        {b.x + 32.0, b.y + 12.0, b.z + 32.0}
+                    };
+                    o.pois      = {bed, job};
+                    o.villagers = {v};
+                    out.push_back(o);
+                }
+            }
+        }
+        out.insert(out.begin(), test);
+        return out;
+    }
+};
+
+} // namespace
+
+TEST_CASE("ifd sites: T10 puts an outpost east of the test village, reads the villages once it settles, and again after a clear") {
+    FakeWorld w;
+    Sites     s(w);
+    w.sites = &s;
+    T10Rule rule{w, {}};
+    w.villagesRule = [&rule] { return rule(); };
+    auto cmd       = [&](char const* n) { s.command(n, w.pl); };
+    cmd("go_t");
+    cmd("t_build");
+    cmd("t_v30");
+    w.advance(20 * 200, [&] { return w.seen("30 个村民放完了"); });
+    cmd("t_v10");
+
+    auto home = w.pl;
+    w.pl      = {100.5, 64, -20.5};
+    cmd("t10_88");
+    CHECK(w.seen("人不在场地旁边，先输 go_t10"));
+    w.pl = home;
+    cmd("go_t10");
+    CHECK(w.seen("到 T10 了，等 3 秒再输 t10_88"));
+    CHECK(std::abs(w.pl.x - 3045.5) < 0.01 && std::abs(w.pl.z - -160.5) < 0.01);
+    auto k0 = w.log.size();
+    cmd("t10_88");
+    CHECK(w.seen("测试村现在 10 个村民，先输 t_v30", k0));
+    CHECK_EQ(w.getB(3088, d::kBedY, TZ), "minecraft:air"); // nothing placed
+    cmd("go_t");
+    cmd("t_v30");
+    w.advance(20 * 200, [&] { return w.seen("30 个村民放完了", k0); });
+    cmd("go_t10");
+
+    // 88: joins in the fake rule.
+    k0 = w.log.size();
+    cmd("t10_88");
+    CHECK(w.seen("前哨放在 88 格了，认上床再报", k0));
+    CHECK_EQ(w.getB(3088, d::kBedY, TZ), "minecraft:bed");
+    CHECK_EQ(w.getB(3086, d::kPodY, TZ - 1), "minecraft:brewing_stand");
+    CHECK_EQ(w.getB(3086, d::kPodY, TZ), "minecraft:air");
+    CHECK_EQ(w.getB(3085, d::kPodY, TZ), "minecraft:glass");
+    CHECK_EQ(w.entities(VILLAGER, {3086.5, static_cast<double>(d::kPodY), TZ + 0.5}, 1.2).size(), 1u);
+    cmd("t10_96");
+    CHECK(w.seen("前哨还在 88 格，先输 t10_clear", k0));
+    w.advance(20 * 30, [&] { return w.seen("前哨 88 格，放下", k0); });
+    auto said = w.startingWith({"前哨", "测试村", "放前哨", "和放前哨", "另一个村"}, k0);
+    dump(said);
+    CHECK(w.seen("这一带 1 个村庄", k0));
+    CHECK(w.seen("测试村盒子 x 2968～3089、y 270～294、z -192～-128，中心 (3028, 282, -160)", k0));
+    CHECK(w.seen("放前哨之前盒子 x 2968～3032、y 270～294、z -192～-128，中心 (3000, 282, -160)", k0));
+    CHECK(w.seen("前哨的床有人认了，算在测试村", k0));
+    CHECK(w.seen("前哨的酿造台有人认了，算在测试村", k0));
+    CHECK(w.seen("前哨村民认的是前哨那张床", k0));
+    CHECK(w.seen("前哨村民算在测试村的村民里", k0));
+    auto const& rows = w.streams["tests"];
+    CHECK(!rows.empty() && rows.back().value("kind", "") == "t10" && rows.back().value("phase", "") == "placed");
+    CHECK(!rows.empty() && rows.back()["dist"] == 88 && rows.back()["bed"]["in"] == "test" && rows.back()["villages"].size() == 1u);
+
+    // A clear is read 60 seconds later; nothing new goes down before that.
+    k0 = w.log.size();
+    cmd("t10_clear");
+    CHECK(w.seen("前哨拆了，60 秒后读一次", k0));
+    CHECK_EQ(w.getB(3088, d::kBedY, TZ), "minecraft:air");
+    CHECK_EQ(w.count(VILLAGER), 30);
+    cmd("t10_104");
+    CHECK(w.seen("前哨刚拆，读完再放", k0));
+    w.advance(20 * 61);
+    CHECK(w.seen("前哨拆了 60 秒，这一带 1 个村庄", k0));
+    CHECK(w.seen("测试村盒子 x 2968～3032、y 270～294、z -192～-128，中心 (3000, 282, -160)", k0));
+    CHECK(w.seen("和放前哨之前一样", k0));
+    CHECK(rows.back().value("phase", "") == "cleared");
+
+    // 104: a village of its own in the fake rule.
+    k0 = w.log.size();
+    cmd("t10_104");
+    w.advance(20 * 30, [&] { return w.seen("前哨 104 格，放下", k0); });
+    CHECK(w.seen("这一带 2 个村庄", k0));
+    CHECK(w.seen("和放前哨之前一样", k0));
+    CHECK(w.seen("另一个村盒子 x 3072～3136、y 270～294、z -192～-128，中心 (3104, 282, -160)", k0));
+    CHECK(w.seen("前哨的床有人认了，算在另一个村", k0));
+    CHECK(w.seen("前哨村民算在另一个村的村民里", k0));
+    CHECK(rows.back()["bed"]["in"] == "other" && rows.back()["villages"].size() == 2u);
+    k0 = w.log.size();
+    cmd("t10_read");
+    CHECK(w.seen("前哨 104 格，放下", k0) && w.seen("这一带 2 个村庄", k0));
+    CHECK(rows.back().value("phase", "") == "read");
+
+    // Not settled in two minutes: read anyway (here the villager is gone).
+    cmd("t10_clear");
+    w.advance(20 * 61);
+    k0 = w.log.size();
+    cmd("t10_100");
+    w.run("kill @e[type=villager_v2,x=3098,y=283,z=-160,dx=0,dy=1,dz=0]");
+    w.advance(20 * 125, [&] { return w.seen("前哨 100 格，放下", k0); });
+    CHECK(w.seen("前哨 100 格，放下 12", k0)); // 120 s, the line says the seconds
+    CHECK(w.seen("前哨的床没进哪个村", k0));
+    CHECK(w.seen("前哨村民不见了", k0));
+    cmd("t10_clear");
+    for (int dist : d::kT10Dists) CHECK_EQ(w.getB(3000 + dist, d::kBedY, TZ), "minecraft:air");
+    for (auto const& l : w.log) CHECK(!has(l, "出错了") && !has(l, "不认识的指令") && !has(l, "全失败了"));
     CHECK(w.unknown.empty());
 }

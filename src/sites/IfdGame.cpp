@@ -264,6 +264,13 @@ public:
         return std::nullopt;
     }
 
+    // T10 (12-05): the same reading as /vv probe and the village display (game/VillageReader).
+    [[nodiscard]] std::vector<VillageSnapshot> villages() const override {
+        auto* p = thePlayer();
+        if (!p) return {};
+        return readVillages(p->getDimension(), mLevel);
+    }
+
     [[nodiscard]] std::optional<nlohmann::json> load(std::string_view name) const override {
         return readJsonFile(worldFile(mDataDir, mWorldName, std::string(name) + ".json"));
     }

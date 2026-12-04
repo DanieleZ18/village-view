@@ -33,6 +33,7 @@ inline constexpr Zone kZone_t = {2960, 250, -200, 80, 90, 80};
 inline constexpr Zone kZone_r4 = {2960, 250, 200, 80, 90, 80};   // R4 村民安不安全（只有 mod 有）
 inline constexpr Zone kZone_t8 = {2960, 250, -200, 200, 90, 80};   // T8 铁傀儡送多远不占名额（只有 mod 有）
 inline constexpr Zone kZone_r7 = {2960, 250, 280, 80, 90, 80};   // R7 三叉戟杀怪机（只有 mod 有，12-04）
+inline constexpr Zone kZone_t10 = {2960, 250, -200, 200, 90, 80};   // T10 别的村子隔多远不并（只有 mod 有，12-05）
 inline constexpr Go kGo_r1 = {{3018.5, 284, -33.5}, {3018.5, 284.5, 0.5}};
 inline constexpr Go kGo_r2 = {{3000.5, 318, 80.5}, {3000.5, 286, 80.6}};
 inline constexpr Go kGo_r3 = {{3000.5, 318, 160.5}, {3000.5, 286, 160.6}};
@@ -41,6 +42,7 @@ inline constexpr Go kGo_t_top = {{3000.5, 306, -159.5}, {3000.5, 286, -159.4}};
 inline constexpr Go kGo_r4 = {{3012.5, 298, 216.5}, {3012.5, 287, 240.5}};
 inline constexpr Go kGo_t8 = {{3060.5, 300, -184.5}, {3060.5, 286, -159.5}};
 inline constexpr Go kGo_r7 = {{3001.0, 288, 311.5}, {3001.0, 283.5, 321.0}};
+inline constexpr Go kGo_t10 = {{3045.5, 292, -160.5}, {3096.5, 283, -159.5}};
 inline constexpr int kR1Z = 0;
 inline constexpr Pit kR1Pits[] = {{'A', 2988, 282}, {'B', 3000, 282}, {'C', 3012, 281}, {'D', 3024, 282}, {'E', 3036, 282}, {'F', 3048, 282}};
 inline constexpr Cell kR3Spots3[] = {{2978, 153}, {2992, 153}, {2985, 167}};
@@ -222,6 +224,11 @@ inline constexpr std::string_view kKillLava[] = {
 inline constexpr std::string_view kKillFire[] = {
     R"c(fill 2999 285 -161 3001 285 -159 air)c",
     R"c(fill 2999 284 -161 3001 284 -159 campfire ["extinguished"=false])c",
+};
+
+inline constexpr std::string_view kKillSoul[] = {
+    R"c(fill 2999 285 -161 3001 285 -159 air)c",
+    R"c(fill 2999 284 -161 3001 284 -159 soul_campfire ["extinguished"=false,"minecraft:cardinal_direction"="north"])c",
 };
 
 inline constexpr std::string_view kCenterOff[] = {
@@ -610,7 +617,7 @@ inline constexpr std::string_view kR4Build[] = {
     R"c(kill @e[type=iron_golem,x=2991,y=285,z=231,dx=42,dy=10,dz=18])c",
     R"c(kill @e[type=item,x=2991,y=285,z=231,dx=42,dy=10,dz=18])c",
     R"c(fill 2991 285 231 3033 295 249 air)c",
-    R"c(fill 2993 286 233 3031 286 247 stone_bricks)c",
+    R"c(fill 2993 286 233 3031 286 249 stone_bricks)c",
     R"c(fill 2993 287 233 3008 288 233 glass)c",
     R"c(fill 2993 287 247 3008 288 247 glass)c",
     R"c(fill 2993 287 234 2993 288 246 glass)c",
@@ -659,6 +666,87 @@ inline constexpr std::string_view kT8Build[] = {
 
 inline constexpr std::string_view kT8Clear[] = {
     R"c(fill 3011 286 -163 3106 288 -157 air)c",
+};
+
+inline constexpr int kT10Dists[] = {88, 96, 100, 104};   // 前哨床头离中心床几格（x 差）
+// 每档：床头、村民格（村民的脚）、酿造台，和 kT10Dists 同序
+inline constexpr Pos kT10Beds[] = {{3088, 282, -160}, {3096, 282, -160}, {3100, 282, -160}, {3104, 282, -160}};
+inline constexpr Pos kT10Pods[] = {{3086, 283, -160}, {3094, 283, -160}, {3098, 283, -160}, {3102, 283, -160}};
+inline constexpr Pos kT10Jobs[] = {{3086, 283, -161}, {3094, 283, -161}, {3098, 283, -161}, {3102, 283, -161}};
+inline constexpr std::string_view kT10Build88[] = {
+    R"c(kill @e[type=villager_v2,x=3086,y=283,z=-160,dx=0,dy=1,dz=0])c",
+    R"c(fill 3085 282 -161 3088 285 -159 air)c",
+    R"c(kill @e[type=villager_v2,x=3094,y=283,z=-160,dx=0,dy=1,dz=0])c",
+    R"c(fill 3093 282 -161 3096 285 -159 air)c",
+    R"c(kill @e[type=villager_v2,x=3098,y=283,z=-160,dx=0,dy=1,dz=0])c",
+    R"c(fill 3097 282 -161 3100 285 -159 air)c",
+    R"c(kill @e[type=villager_v2,x=3102,y=283,z=-160,dx=0,dy=1,dz=0])c",
+    R"c(fill 3101 282 -161 3104 285 -159 air)c",
+    R"c(fill 3085 282 -161 3087 285 -159 glass)c",
+    R"c(fill 3086 283 -160 3086 284 -160 air)c",
+    R"c(setblock 3088 282 -160 bed ["direction"=0,"head_piece_bit"=true])c",
+    R"c(setblock 3086 283 -161 brewing_stand)c",
+    R"c(summon villager 3086 283 -160 0 0 minecraft:spawn_cleric)c",
+};
+
+inline constexpr std::string_view kT10Build96[] = {
+    R"c(kill @e[type=villager_v2,x=3086,y=283,z=-160,dx=0,dy=1,dz=0])c",
+    R"c(fill 3085 282 -161 3088 285 -159 air)c",
+    R"c(kill @e[type=villager_v2,x=3094,y=283,z=-160,dx=0,dy=1,dz=0])c",
+    R"c(fill 3093 282 -161 3096 285 -159 air)c",
+    R"c(kill @e[type=villager_v2,x=3098,y=283,z=-160,dx=0,dy=1,dz=0])c",
+    R"c(fill 3097 282 -161 3100 285 -159 air)c",
+    R"c(kill @e[type=villager_v2,x=3102,y=283,z=-160,dx=0,dy=1,dz=0])c",
+    R"c(fill 3101 282 -161 3104 285 -159 air)c",
+    R"c(fill 3093 282 -161 3095 285 -159 glass)c",
+    R"c(fill 3094 283 -160 3094 284 -160 air)c",
+    R"c(setblock 3096 282 -160 bed ["direction"=0,"head_piece_bit"=true])c",
+    R"c(setblock 3094 283 -161 brewing_stand)c",
+    R"c(summon villager 3094 283 -160 0 0 minecraft:spawn_cleric)c",
+};
+
+inline constexpr std::string_view kT10Build100[] = {
+    R"c(kill @e[type=villager_v2,x=3086,y=283,z=-160,dx=0,dy=1,dz=0])c",
+    R"c(fill 3085 282 -161 3088 285 -159 air)c",
+    R"c(kill @e[type=villager_v2,x=3094,y=283,z=-160,dx=0,dy=1,dz=0])c",
+    R"c(fill 3093 282 -161 3096 285 -159 air)c",
+    R"c(kill @e[type=villager_v2,x=3098,y=283,z=-160,dx=0,dy=1,dz=0])c",
+    R"c(fill 3097 282 -161 3100 285 -159 air)c",
+    R"c(kill @e[type=villager_v2,x=3102,y=283,z=-160,dx=0,dy=1,dz=0])c",
+    R"c(fill 3101 282 -161 3104 285 -159 air)c",
+    R"c(fill 3097 282 -161 3099 285 -159 glass)c",
+    R"c(fill 3098 283 -160 3098 284 -160 air)c",
+    R"c(setblock 3100 282 -160 bed ["direction"=0,"head_piece_bit"=true])c",
+    R"c(setblock 3098 283 -161 brewing_stand)c",
+    R"c(summon villager 3098 283 -160 0 0 minecraft:spawn_cleric)c",
+};
+
+inline constexpr std::string_view kT10Build104[] = {
+    R"c(kill @e[type=villager_v2,x=3086,y=283,z=-160,dx=0,dy=1,dz=0])c",
+    R"c(fill 3085 282 -161 3088 285 -159 air)c",
+    R"c(kill @e[type=villager_v2,x=3094,y=283,z=-160,dx=0,dy=1,dz=0])c",
+    R"c(fill 3093 282 -161 3096 285 -159 air)c",
+    R"c(kill @e[type=villager_v2,x=3098,y=283,z=-160,dx=0,dy=1,dz=0])c",
+    R"c(fill 3097 282 -161 3100 285 -159 air)c",
+    R"c(kill @e[type=villager_v2,x=3102,y=283,z=-160,dx=0,dy=1,dz=0])c",
+    R"c(fill 3101 282 -161 3104 285 -159 air)c",
+    R"c(fill 3101 282 -161 3103 285 -159 glass)c",
+    R"c(fill 3102 283 -160 3102 284 -160 air)c",
+    R"c(setblock 3104 282 -160 bed ["direction"=0,"head_piece_bit"=true])c",
+    R"c(setblock 3102 283 -161 brewing_stand)c",
+    R"c(summon villager 3102 283 -160 0 0 minecraft:spawn_cleric)c",
+};
+
+inline constexpr std::span<std::string_view const> kT10Build[] = {kT10Build88, kT10Build96, kT10Build100, kT10Build104};   // 和 kT10Dists 同序
+inline constexpr std::string_view kT10Clear[] = {
+    R"c(kill @e[type=villager_v2,x=3086,y=283,z=-160,dx=0,dy=1,dz=0])c",
+    R"c(fill 3085 282 -161 3088 285 -159 air)c",
+    R"c(kill @e[type=villager_v2,x=3094,y=283,z=-160,dx=0,dy=1,dz=0])c",
+    R"c(fill 3093 282 -161 3096 285 -159 air)c",
+    R"c(kill @e[type=villager_v2,x=3098,y=283,z=-160,dx=0,dy=1,dz=0])c",
+    R"c(fill 3097 282 -161 3100 285 -159 air)c",
+    R"c(kill @e[type=villager_v2,x=3102,y=283,z=-160,dx=0,dy=1,dz=0])c",
+    R"c(fill 3101 282 -161 3104 285 -159 air)c",
 };
 
 inline constexpr int kR7X = 3000, kR7Z = 320, kR7F = 283;   // 井 x kR7X..+1、z kR7Z..+1，井底 y=kR7F

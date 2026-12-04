@@ -2,7 +2,8 @@
 // The iron farm design test sites (workbench pack 1.3.2: tools/main.js plus the pack's functions), as plain C++:
 // main tower counter, the R1-R3 comparison sites, the test village with its auto runs and gold maps.
 // Added in the mod only: R4 (villager safety stand), T8 (how far a golem must go), R7 (trident killer, 12-04),
-// T9 (which blocks also stop the 8 cells around them, 12-04).
+// T9 (which blocks also stop the 8 cells around them, 12-04), T10 (how far away another village stays apart, 12-05),
+// the soul campfire for the test village and the long auto runs (12-05).
 // The game is reached only through World: the mod implements it with LeviLamina (sites/IfdGame.cpp),
 // the core tests with a small fake world. Building and changing the sites only runs vanilla commands.
 // This folder is specific to one video and can be dropped as a whole.
@@ -21,6 +22,7 @@
 
 #include "core/Geometry.h"
 #include "core/IronFarmStats.h"
+#include "core/Snapshot.h"
 
 namespace vv::ifd {
 
@@ -56,6 +58,8 @@ public:
     virtual void remove(std::int64_t id)                                       = 0; // gone without dying or dropping
     [[nodiscard]] virtual CenterBed centerBed(BlockPos const& head) const      = 0;
     [[nodiscard]] virtual std::optional<VillageGolems> villageAround(BlockPos const& p) const = 0; // village whose box holds p
+    // Every village in the player's dimension: box, claimed and unclaimed POIs with their owners, dwellers (T10, 12-05).
+    [[nodiscard]] virtual std::vector<VillageSnapshot> villages() const = 0;
     [[nodiscard]] virtual std::optional<nlohmann::json> load(std::string_view name) const = 0; // this world's <name>.json
     virtual void save(std::string_view name, nlohmann::json const& value)               = 0;
     virtual void append(std::string_view stream, nlohmann::json const& value)           = 0; // this world's <stream>.jsonl
@@ -173,6 +177,19 @@ private:
     void go(std::string const& zone, std::optional<Vec3> src);
     void back(std::optional<Vec3> src);
 
+    // auto run length (12-05): 25 golems or 20 minutes a segment, or with t_long 100 or 80 minutes; kept in ifd.json
+    void          loadLong();
+    void          toggleLong();
+    int           autoN() const;
+    std::uint64_t autoMax() const;
+    std::string   autoSpan() const; // "每段 25 只或 20 分钟"
+
+    // T10: how far away another village stays apart (12-05)
+    void t10Place(int dist, std::optional<Vec3> src);
+    void t10Clear(std::optional<Vec3> src);
+    void t10Second();
+    void t10Report(char const* phase);
+
     // R7: trident killer (12-04)
     void r7Build();
     void r7Apply(int combo);
@@ -231,6 +248,19 @@ private:
     bool                   mBlocksTold = false; // "sample is enough" said once
 
     std::optional<Auto> mAuto;
+    bool                mLong       = false;
+    bool                mLongLoaded = false;
+
+    struct T10 {
+        int                            dist     = 0; // 0: none placed yet (a clear without a placement)
+        std::uint64_t                  placedAt = 0;
+        std::optional<std::uint64_t>   settledAt;    // the outpost villager holds a bed and the brewing stand is claimed
+        bool                           told = false; // the reading after placing was said
+        std::optional<VillageSnapshot> before;       // the test village just before the outpost went down
+        std::optional<std::uint64_t>   clearedAt;
+        bool                           clearTold = false;
+    };
+    std::optional<T10> mT10;
 
     struct T8 {
         bool          waiting    = true;  // for the test village's next golem
