@@ -928,6 +928,11 @@ TEST_CASE("ifd stats: the short chat line keeps the segment marker, the numbers 
     r = {};
     r.label = "村民 30｜平台 19×19 带水（你那座）｜水推进岩浆";
     CHECK_EQ(vv::ifd::tLineShort(r), std::string("30 个村民：0 秒 0 只"));
+    // 12-05: golems that really die: the average spawn-to-death time follows the rate (T0-b compares it at 1x and 20x).
+    r.sec     = 1027;
+    r.spawned = 25;
+    r.kill    = 18.9;
+    CHECK_EQ(vv::ifd::tLineShort(r), std::string("30 个村民：17 分 7 秒 25 只，每小时 88，出生到死 18.9 秒"));
 }
 
 // ---------- T9: which blocks also stop the 8 cells around them (12-04) ----------

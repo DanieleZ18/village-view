@@ -186,6 +186,8 @@ std::string tHead(std::string const& label, int size, bool wet) {
 std::string tLineShort(Result const& r) {
     std::string line = std::format("{}：{} {} 只", tHead(r.label, r.size, r.wet), fmtDur(static_cast<double>(r.sec)), r.spawned);
     if (r.spawned) line += std::format("，每小时 {}", jsRound(static_cast<double>(r.spawned) * 3600 / static_cast<double>(std::max(1LL, r.sec))));
+    // 12-05: segments where golems really die say the average spawn-to-death time (T0-b compares it between 1x and 20x).
+    if (r.kill) line += std::format("，出生到死 {} 秒", *r.kill);
     if (r.paused) line += "，暂停了 " + fmtDur(static_cast<double>(r.paused));
     std::size_t       from = 0;
     std::string const sep  = "；";
