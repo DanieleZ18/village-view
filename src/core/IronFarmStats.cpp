@@ -132,6 +132,65 @@ std::string tLine(Result const& r, int tx, int tz) {
          + (r.note.empty() ? std::string() : "；" + r.note) + (r.at.empty() ? std::string() : "（" + r.at + " 结束）");
 }
 
+std::string tHead(std::string const& label, int size, bool wet) {
+    std::string tag, vill, kill;
+    bool        broke = false;
+    std::size_t from  = 0;
+    std::string const sep = "｜";
+    while (from <= label.size()) {
+        auto        cut  = label.find(sep, from);
+        std::string part = label.substr(from, cut == std::string::npos ? std::string::npos : cut - from);
+        from             = cut == std::string::npos ? label.size() + 1 : cut + sep.size();
+        if (part.size() >= 2 && part[0] == 'T' && part[1] >= '0' && part[1] <= '9') {
+            tag = part;
+        } else if (part.starts_with("村民 ")) {
+            vill = part.substr(std::string("村民 ").size()) + " 个村民";
+        } else if (part.starts_with("平台")) {
+            continue;
+        } else if (part == "拆了中心床") {
+            broke = true;
+        } else if (part.find("营火") != std::string::npos) {
+            kill = "营火";
+        } else if (part.find("清掉") != std::string::npos) {
+            kill = "刷出来就清掉";
+        } else if (part.find("岩浆") != std::string::npos) {
+            kill = "岩浆";
+        }
+    }
+    std::string plat = std::format("{}×{} {}", size, size, wet ? "带水" : "不带水");
+    std::vector<std::string> what;
+    if (tag == "T5") {
+        what.push_back(plat);
+    } else if (tag == "T7") {
+        what.push_back(broke ? std::string("拆了中心床") : plat);
+    } else if (tag == "T4" || tag == "T6") {
+        if (!vill.empty()) what.push_back(vill);
+    } else {
+        if (!vill.empty()) what.push_back(vill);
+        if (size != 19 || !wet) what.push_back(plat);
+        if (!kill.empty() && kill != "岩浆") what.push_back(kill);
+        if (broke) what.push_back("拆了中心床");
+    }
+    std::string rest = join(what, "，");
+    if (tag.empty()) return rest;
+    return rest.empty() ? tag : tag + " " + rest;
+}
+
+std::string tLineShort(Result const& r) {
+    std::string line = std::format("{}：{} {} 只", tHead(r.label, r.size, r.wet), fmtDur(static_cast<double>(r.sec)), r.spawned);
+    if (r.spawned) line += std::format("，每小时 {}", jsRound(static_cast<double>(r.spawned) * 3600 / static_cast<double>(std::max(1LL, r.sec))));
+    if (r.paused) line += "，暂停了 " + fmtDur(static_cast<double>(r.paused));
+    std::size_t       from = 0;
+    std::string const sep  = "；";
+    while (!r.note.empty() && from <= r.note.size()) {
+        auto        cut  = r.note.find(sep, from);
+        std::string part = r.note.substr(from, cut == std::string::npos ? std::string::npos : cut - from);
+        from             = cut == std::string::npos ? r.note.size() + 1 : cut + sep.size();
+        if (!part.empty()) line += "，" + (part.find("作废") != std::string::npos ? std::string("作废") : part);
+    }
+    return line;
+}
+
 std::string centerVerdict(std::vector<Result> const& results, int tx, int tz) {
     int segs = 0, n = 0, north = 0, south = 0, odd = 0;
     for (auto const& r : results) {
@@ -144,23 +203,13 @@ std::string centerVerdict(std::vector<Result> const& results, int tx, int tz) {
             if (std::abs(dx) == 9 || dz == 9) ++odd;
         }
     }
-    if (!n) return "中心在不在枕头上：还没有 19×19 平台的金块数据（跑 t_auto_a 或 t_auto_b 以后再看）";
-    std::string v = south && !north ? std::format("中心在中心床的床头那格 ({}, {})，测试村摆对了", tx, tz)
-                  : north && !south ? std::format("中心落在床脚那格 ({}, {})，和资料、刷铁机那期都对不上，截图发我", tx, tz - 1)
-                  : !north && !south ? std::string("还看不出（刷得太少，再多跑几段）")
-                                     : std::string("两边都有，中心中途可能挪过，截图发我");
-    return std::format(
-               "中心在不在枕头上（19×19 的 {} 段合起来 {} 只）：最北一行 z={} 刷了 {} 只、最南一行 z={} 刷了 {} 只",
-               segs,
-               n,
-               tz - 9,
-               north,
-               tz + 8,
-               south
-           )
-         + (odd ? std::format("；另外 {} 只刷在两种说法都刷不到的边上（x={}、x={} 或 z={}），要看金块图", odd, tx - 9, tx + 9, tz + 9)
-                : std::string())
-         + " → " + v;
+    if (!n) return "中心在不在枕头上：还没有 19×19 的数据，先跑 t_auto_a";
+    std::string v = south && !north ? std::format("中心在床头 ({}, {})，测试村摆对了", tx, tz)
+                  : north && !south ? std::format("中心在床脚 ({}, {})，和资料、刷铁机那期都对不上", tx, tz - 1)
+                  : !north && !south ? std::string("还看不出，再多跑几段")
+                                     : std::string("两边都有，中心中途可能挪过");
+    return std::format("中心在不在枕头上：19×19 的 {} 段共 {} 只，最北 z={} 刷了 {} 只，最南 z={} 刷了 {} 只", segs, n, tz - 9, north, tz + 8, south)
+         + (odd ? std::format("，边上 x={}、x={} 或 z={} 刷了 {} 只", tx - 9, tx + 9, tz + 9, odd) : std::string()) + "，" + v;
 }
 
 nlohmann::json toJson(Result const& r) {
@@ -238,7 +287,7 @@ void addCause(Counter& c, std::string const& cause) {
 }
 
 std::string counterSummary(Counter const& c, std::uint64_t now) {
-    if (!c.origin) return "还没开始：先输 /ifd count_start";
+    if (!c.origin) return "还没开始计数，先输 count_start";
     double s = static_cast<double>(elapsedTicks(c, now)) / 20, h = s / 3600;
     int    iron = c.nowIron - c.baseIron, poppy = c.nowPoppy - c.basePoppy;
 
@@ -246,22 +295,21 @@ std::string counterSummary(Counter const& c, std::uint64_t now) {
     for (auto const& [k, v] : c.causes) causeParts.push_back(std::format("{} {}", k, v));
     std::string causes = causeParts.empty() ? std::string("无") : join(causeParts, "、");
 
-    std::string first = c.first ? "开始后 " + fmtDur(static_cast<double>(*c.first - c.t0) / 20) : std::string("还没刷出");
-    std::string perH  = h >= 1.0 / 12
-                          ? std::format("每小时：铁傀儡约 {} 只、铁锭约 {} 个", jsRound(c.spawned / h), jsRound(iron / h))
-                          : std::string("挂满 5 分钟才算每小时");
+    std::string first = c.first ? "第一只在 " + fmtDur(static_cast<double>(*c.first - c.t0) / 20) + " 后" : std::string("第一只还没刷出");
+    std::string perH  = h >= 1.0 / 12 ? std::format("每小时 {} 只、铁锭 {} 个", jsRound(c.spawned / h), jsRound(iron / h))
+                                      : std::string("挂满 5 分钟才算每小时");
 
     std::vector<std::pair<int, int>> ys(c.ys.begin(), c.ys.end());
     std::stable_sort(ys.begin(), ys.end(), [](auto const& a, auto const& b) { return a.second > b.second; });
     std::vector<std::string> yParts;
-    for (auto const& [y, n] : ys) yParts.push_back(std::format("脚在 y={} 的 {} 只", y, n));
+    for (auto const& [y, n] : ys) yParts.push_back(std::format("y={} {} 只", y, n));
     std::string yText = yParts.empty() ? std::string("还没有") : join(yParts, "、");
 
     std::string box = "还没有";
     if (c.box) {
         auto const& b = *c.box;
         box           = std::format(
-            "x {}～{}、z {}～{}（正中约 x {}、z {}）",
+            "x {}～{}、z {}～{}，正中 x {}、z {}",
             b[0],
             b[1],
             b[2],
@@ -271,9 +319,9 @@ std::string counterSummary(Counter const& c, std::uint64_t now) {
         );
     }
     return std::format(
-        "挂了 {}{}｜刷出铁傀儡 {} 只、烧掉 {} 只（死因：{}）、刷出猫 {} 只｜箱子里多了铁锭 {}、虞美人 {}｜{}｜第一只：{}｜刷在哪一层：{}｜刷出来的范围：{}",
+        "挂了 {}{}｜刷出铁傀儡 {} 只，烧掉 {} 只，死因 {}，猫 {} 只｜铁锭多了 {}，虞美人多了 {}｜{}｜{}｜脚的高度 {}｜范围 {}",
         fmtDur(s),
-        c.tEnd ? "（已停）" : "",
+        c.tEnd ? "，停了" : "",
         c.spawned,
         c.died,
         causes,

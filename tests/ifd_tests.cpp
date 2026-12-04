@@ -382,21 +382,21 @@ TEST_CASE("ifd sites: the whole test village flow in the fake world (smoke.mjs)"
     cmd("help");
     CHECK(w.seen("测试村手动"));
     cmd("t_build"); // not by the site: only a hint
-    CHECK(w.seen("人不在这块场地旁边"));
+    CHECK(w.seen("人不在场地旁边"));
     cmd("go_t");
     CHECK(std::abs(w.pl.z - -184.5) < 0.01);
     cmd("t_build");
     CHECK_EQ(w.getB(TX, 282, TZ), "minecraft:bed");
     CHECK_EQ(w.getB(TX - 9, P + 1, TZ), "minecraft:water");
     cmd("t_v30");
-    w.advance(20 * 200, [&] { return w.seen("放完了：30 个村民"); });
-    CHECK(w.seen("放完了：30 个村民"));
-    CHECK(w.seen("中心床认上了：读到的村庄中心 (3000, 282, -160)，就在中心床床头"));
+    w.advance(20 * 200, [&] { return w.seen("30 个村民放完了"); });
+    CHECK(w.seen("30 个村民放完了"));
+    CHECK(w.seen("中心床认上了，中心在床头 (3000, 282, -160)"));
     CHECK_EQ(w.count(VILLAGER), 30);
     CHECK_EQ(w.countBlocks("minecraft:bed"), 30);
     cmd("t_work");
-    w.advance(20 * 60 * 30, [&] { return w.seen("测试村刷出第一只了"); });
-    CHECK(w.seen("测试村刷出第一只了"));
+    w.advance(20 * 60 * 30, [&] { return w.seen("刷出第一只了"); });
+    CHECK(w.seen("刷出第一只了"));
 
     // Auto run a; the player leaves the stand for 2 minutes in segment 2.
     auto k0 = w.log.size();
@@ -409,11 +409,11 @@ TEST_CASE("ifd sites: the whole test village flow in the fake world (smoke.mjs)"
     w.advance(20 * 120);
     cmd("go_t");
     bool doneA  = w.advance(20L * 60 * 60 * 3, [&] { return w.seen("自动跑完了", k0); });
-    auto linesA = w.startingWith({"T4｜", "T6｜"}, k0);
+    auto linesA = w.startingWith({"T4 ", "T6 "}, k0);
     CHECK(doneA);
     CHECK_EQ(linesA.size(), 5u);
     CHECK(w.seen("人离开看台了", k0) && w.seen("回到看台了", k0));
-    CHECK(std::any_of(linesA.begin(), linesA.end(), [](auto const& l) { return has(l, "人离开暂停了"); }));
+    CHECK(std::any_of(linesA.begin(), linesA.end(), [](auto const& l) { return has(l, "暂停了 "); }));
     CHECK_EQ(w.count(VILLAGER), 10);
     CHECK_EQ(w.getB(TX, P - 2, TZ), "minecraft:campfire");
     CHECK(!w.board.contains("自动·共几段"));
@@ -423,15 +423,15 @@ TEST_CASE("ifd sites: the whole test village flow in the fake world (smoke.mjs)"
     k0          = w.log.size();
     cmd("t_auto_b");
     bool doneB  = w.advance(20L * 60 * 60 * 4, [&] { return w.seen("自动跑完了", k0); });
-    auto linesB = w.startingWith({"T5｜"}, k0);
+    auto linesB = w.startingWith({"T5 "}, k0);
     CHECK(doneB);
     CHECK_EQ(linesB.size(), 9u);
     CHECK(w.getB(TX - 9, P + 1, TZ) == "minecraft:water" && w.getB(TX, P - 1, TZ) == "minecraft:lava");
-    for (auto const& l : linesB) {
-        auto at = l.find("离中心几格：");
-        if (!has(l, "5×5") || at == std::string::npos) continue;
-        auto ring = l.substr(at);
-        CHECK(!has(ring, "6格") && !has(ring, "7格") && !has(ring, "8格"));
+    CHECK(std::any_of(linesB.begin(), linesB.end(), [](auto const& l) { return l.starts_with("T5 5×5 不带水："); }));
+    for (auto const& j : w.store["results"]) { // the chat line is short now: the rings are read from the saved results
+        auto r = vv::ifd::resultFromJson(j);
+        if (r.size != 5) continue;
+        for (auto const& [ring, n] : r.rings) CHECK(ring < 6 || ring > 8);
     }
 
     // Results and gold maps.
@@ -466,7 +466,7 @@ TEST_CASE("ifd sites: the whole test village flow in the fake world (smoke.mjs)"
     k0         = w.log.size();
     cmd("t_auto_c");
     bool doneC = w.advance(20 * 60 * 25, [&] { return w.seen("自动跑完了", k0); });
-    auto lineC = w.startingWith({"T7｜"}, k0);
+    auto lineC = w.startingWith({"T7 "}, k0);
     CHECK(doneC);
     CHECK(lineC.size() == 1u && has(lineC[0], "拆了中心床"));
     CHECK_EQ(w.getB(TX, 282, TZ), "minecraft:air");
@@ -517,16 +517,16 @@ TEST_CASE("ifd sites: manual changes are refused during an auto run; rebuilding 
     cmd("go_t");
     cmd("t_build");
     cmd("t_v30");
-    w.advance(20 * 200, [&] { return w.seen("放完了：30 个村民"); });
+    w.advance(20 * 200, [&] { return w.seen("30 个村民放完了"); });
     cmd("t_work");
-    w.advance(20 * 60 * 30, [&] { return w.seen("测试村刷出第一只了"); });
+    w.advance(20 * 60 * 30, [&] { return w.seen("刷出第一只了"); });
     cmd("t_auto_a");
     CHECK(w.seen("自动跑开始"));
 
     for (char const* m : {"t_wet", "t_p5", "t_fire", "t_lava", "t_start", "t_v10", "t_maps"}) {
         auto k0 = w.log.size();
         cmd(m);
-        CHECK(w.seen("自动跑着呢：要手动做先输 /ifd t_auto_stop", k0));
+        CHECK(w.seen("正在自动跑，先输 t_auto_stop", k0));
     }
     CHECK_EQ(w.getB(TX, P - 2, TZ), "minecraft:polished_andesite_slab"); // t_fire did not run
     CHECK_EQ(w.getB(TX + 9, P, TZ), "minecraft:stone_bricks");           // t_p5 did not run
@@ -556,7 +556,7 @@ TEST_CASE("ifd sites: villagers still waiting are dropped when the village is cl
     cmd("t_clear");
     w.advance(20 * 200);
     CHECK_EQ(w.count(VILLAGER), placed); // the clear only empties blocks; nothing more is placed
-    CHECK(!w.seen("放完了："));
+    CHECK(!w.seen("村民放完了"));
 }
 
 TEST_CASE("ifd sites: go remembers where you came from; unknown names are reported") {
@@ -580,7 +580,7 @@ TEST_CASE("ifd sites: R4 builds the villager safety stand; building again replac
     Sites     s(w);
     w.sites = &s;
     s.command("r4_build", w.pl);
-    CHECK(w.seen("人不在这块场地旁边：先输 /ifd go_r4"));
+    CHECK(w.seen("人不在场地旁边，先输 go_r4"));
     s.command("go_r4", w.pl);
     CHECK(std::abs(w.pl.z - 216.5) < 0.01);
     s.command("r4_build", w.pl);
@@ -610,7 +610,7 @@ TEST_CASE("ifd sites: T8 catches a test village golem and moves it out until it 
     cmd("go_t");
     cmd("t_build");
     cmd("t_v30");
-    w.advance(20 * 200, [&] { return w.seen("放完了：30 个村民"); });
+    w.advance(20 * 200, [&] { return w.seen("30 个村民放完了"); });
     cmd("t_work");
     cmd("go_t8");
     CHECK(std::abs(w.pl.x - 3060.5) < 0.01);
@@ -624,7 +624,7 @@ TEST_CASE("ifd sites: T8 catches a test village golem and moves it out until it 
     CHECK(w.seen("铁傀儡在村庄盒子外 16 格了"));
     CHECK(w.seen("铁傀儡在村庄盒子外 24 格了"));
     CHECK(!w.seen("铁傀儡在村庄盒子外 32 格了"));
-    CHECK(w.seen("离开名额了：铁傀儡在村庄盒子外 24.5 格"));
+    CHECK(w.seen("离开名额了，在村庄盒子外 24.5 格"));
     bool recorded = std::any_of(w.streams["tests"].begin(), w.streams["tests"].end(), [](auto const& r) {
         return r.value("kind", "") == "t8" && r.value("step", 0) == 24 && r.value("left", false);
     });
@@ -633,4 +633,27 @@ TEST_CASE("ifd sites: T8 catches a test village golem and moves it out until it 
     CHECK_EQ(w.getB(3050, P, TZ), "minecraft:air");
     for (auto const& l : w.log) CHECK(!has(l, "出错了") && !has(l, "全失败了"));
     CHECK(w.unknown.empty());
+}
+
+TEST_CASE("ifd stats: the short chat line keeps the segment marker, the numbers and the notes") {
+    vv::ifd::Result r;
+    r.label   = "T5｜村民 10｜平台 15×15 不带水｜一刷出来就清掉";
+    r.size    = 15;
+    r.wet     = false;
+    r.sec     = 1012;
+    r.spawned = 25;
+    CHECK_EQ(vv::ifd::tLineShort(r), std::string("T5 15×15 不带水：16 分 52 秒 25 只，每小时 89"));
+    r = {};
+    r.label   = "T6｜村民 30｜平台 19×19 带水（你那座）｜水推到营火上烧";
+    r.sec     = 600;
+    r.spawned = 18;
+    r.paused  = 120;
+    r.note    = "营火 3 分钟一只没烧死，这一段作废；中途停了";
+    CHECK_EQ(vv::ifd::tLineShort(r), std::string("T6 30 个村民：10 分 0 秒 18 只，每小时 108，暂停了 2 分 0 秒，作废，中途停了"));
+    CHECK_EQ(vv::ifd::tHead("T7｜村民 10｜平台 19×19 带水（你那座）｜一刷出来就清掉｜拆了中心床", 19, true), std::string("T7 拆了中心床"));
+    CHECK_EQ(vv::ifd::tHead("村民 30｜平台 19×19 带水（你那座）｜水推进岩浆", 19, true), std::string("30 个村民"));
+    CHECK_EQ(vv::ifd::tHead("村民 20｜平台 13×13 不带水｜水推到营火上烧", 13, false), std::string("20 个村民，13×13 不带水，营火"));
+    r = {};
+    r.label = "村民 30｜平台 19×19 带水（你那座）｜水推进岩浆";
+    CHECK_EQ(vv::ifd::tLineShort(r), std::string("30 个村民：0 秒 0 只"));
 }

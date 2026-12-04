@@ -174,13 +174,12 @@ void VillageView::onTick(::Level& level) {
         auto now = currentTick(level);
         if (!mSkipFrom) mSkipFrom = now;
         if (now >= mSkipFrom + mSkipLeft) {
-            auto minutes = mSkipLeft / 1200;
-            mSkipLeft    = 0;
-            mSkipFrom    = 0;
-            mSpeed       = 1;
+            mSkipLeft = 0;
+            mSkipFrom = 0;
+            mSpeed    = 1;
             if (auto mc = ll::service::getMinecraft(false)) mc->setSimTimeScale(1.0f);
             level.forEachPlayer([&](::Player& player) {
-                player.sendMessage("§e[village-view] 快进完了：过了 " + std::to_string(minutes) + " 分钟游戏时间，回到 1 倍§r");
+                player.sendMessage("§e[village-view] 快进完了，回到 1 倍§r");
                 return true;
             });
             mDirty = true;

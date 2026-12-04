@@ -86,6 +86,11 @@ struct Result {
 double      segSec(Segment const& s, std::uint64_t now);
 Result      summarize(Segment const& s, std::uint64_t now, std::string at);
 std::string tLine(Result const& r, int tx, int tz);
+// The few words that tell segments apart in chat, from a segment label ("T5｜村民 10｜平台 …｜…"):
+// "T5 15×15 不带水", "T4 30 个村民", "T7 拆了中心床", or for a manual segment "30 个村民" plus what differs from your tower.
+std::string tHead(std::string const& label, int size, bool wet);
+// One short chat line per segment: "T5 15×15 不带水：16 分 52 秒 25 只，每小时 89". The long tLine stays for the records.
+std::string tLineShort(Result const& r);
 // Is the centre on the centre bed's head (tx, tz)? From every 19x19 segment before T7.
 std::string centerVerdict(std::vector<Result> const& results, int tx, int tz);
 

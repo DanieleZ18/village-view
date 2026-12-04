@@ -261,7 +261,7 @@ void registerServerCommands(JsonlSink& sink, VillageView& view) {
                 return;
             }
             view.setSimDistance(p.distance);
-            output.success("[village-view] 模拟距离 {}（激活范围 = 盒子向外 {} 格）", p.distance, p.distance * 8);
+            output.success("[village-view] 模拟距离 {}，激活范围是盒子外 {} 格", p.distance, p.distance * 8);
         }
     );
     command.overload().text("info").execute([&view](::CommandOrigin const& origin, ::CommandOutput& output) {
@@ -318,7 +318,7 @@ void registerServerCommands(JsonlSink& sink, VillageView& view) {
             mc->setSimTimeScale(static_cast<float>(p.times));
             view.setSpeed(p.times);
             view.setSkipTicks(static_cast<std::uint64_t>(p.minutes) * 1200);
-            output.success("[village-view] 快进 {} 分钟游戏时间（×{}），到了自己回到 1 倍；中途要停输 /vv speed 1", p.minutes, p.times);
+            output.success("[village-view] 快进 {} 分钟（×{}）", p.minutes, p.times);
         }
     );
 }
