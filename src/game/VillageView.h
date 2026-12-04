@@ -1,5 +1,6 @@
 #pragma once
 
+#include <chrono>
 #include <cstdint>
 #include <deque>
 #include <filesystem>
@@ -74,6 +75,9 @@ private:
     int                     mSpeed   = 1; // game speed, not saved: every world starts at 1
     std::uint64_t           mSkipLeft = 0; // game ticks to fast-forward; 0 = none
     std::uint64_t           mSkipFrom = 0; // tick the fast-forward started at (0 = not started yet)
+    std::chrono::steady_clock::time_point mRateAt{};    // measured speed: ticks counted over the last real second
+    std::uint64_t           mRateTicks = 0;
+    double                  mRate      = 1; // what the game really reaches (the machine may not keep up)
     ViewToggles             mToggles;
     bool                    mDirty     = true;
     bool                    mGridDirty = true;

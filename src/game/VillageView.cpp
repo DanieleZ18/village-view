@@ -164,6 +164,12 @@ void VillageView::updateGrid(::Dimension& dimension, BlockBox const& spawn) {
 
 void VillageView::onTick(::Level& level) {
     ++mTicks;
+    ++mRateTicks;
+    if (auto real = std::chrono::steady_clock::now(); real - mRateAt >= std::chrono::seconds(1)) {
+        if (mRateAt.time_since_epoch().count()) mRate = static_cast<double>(mRateTicks) / 20.0 / std::chrono::duration<double>(real - mRateAt).count();
+        mRateAt    = real;
+        mRateTicks = 0;
+    }
     if (mSkipLeft) { // fast-forward: back to speed 1 after the asked game time, whether the display is on or not
         auto now = currentTick(level);
         if (!mSkipFrom) mSkipFrom = now;
@@ -229,7 +235,7 @@ void VillageView::draw(::Level& level, ::Player& player, Frame const& f) {
         sendActionBar(
             player,
             (f.village ? formatActionBar(f.stats, f.cond, f.activated, static_cast<int>(mGrid.size())) : std::string("读到：附近没有村庄"))
-                + (mSpeed != 1 ? " | §e×" + std::to_string(mSpeed) + (mSkipLeft ? " 剩" + std::to_string((mSkipFrom + mSkipLeft - std::min(mSkipFrom + mSkipLeft, currentTick(level)) + 1199) / 1200) + "分" : std::string()) + "§r" : std::string())
+                + (mSpeed != 1 ? " | §e×" + std::to_string(mSpeed) + "(实" + std::to_string(static_cast<int>(mRate + 0.5)) + ")" + (mSkipLeft ? " 剩" + std::to_string((mSkipFrom + mSkipLeft - std::min(mSkipFrom + mSkipLeft, currentTick(level)) + 1199) / 1200) + "分" : std::string()) + "§r" : std::string())
         );
     }
 }
