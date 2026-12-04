@@ -279,7 +279,11 @@ void registerServerCommands(JsonlSink& sink, VillageView& view) {
     view.setSkipTicks(0);
     if (auto mc = ll::service::getMinecraft(false)) mc->setSimTimeScale(1.0f);
     command.overload<SpeedParams>().text("speed").required("times").execute(
-        [&view](::CommandOrigin const&, ::CommandOutput& output, SpeedParams const& p) {
+        [&view](::CommandOrigin const& origin, ::CommandOutput& output, SpeedParams const& p) {
+            if (origin.getPermissionsLevel() < CommandPermissionLevel::GameDirectors) { // changes the whole game: operators only
+                output.error("{}", "[village-view] 要管理员权限");
+                return;
+            }
             if (p.times < 1 || p.times > 100) {
                 output.error("{}", "[village-view] 倍数要 1～100");
                 return;
@@ -297,7 +301,11 @@ void registerServerCommands(JsonlSink& sink, VillageView& view) {
     );
     // Fast-forward so many minutes of game time at so many times the speed, then back to 1 by itself.
     command.overload<SkipParams>().text("skip").required("minutes").required("times").execute(
-        [&view](::CommandOrigin const&, ::CommandOutput& output, SkipParams const& p) {
+        [&view](::CommandOrigin const& origin, ::CommandOutput& output, SkipParams const& p) {
+            if (origin.getPermissionsLevel() < CommandPermissionLevel::GameDirectors) { // changes the whole game: operators only
+                output.error("{}", "[village-view] 要管理员权限");
+                return;
+            }
             if (p.minutes < 1 || p.minutes > 600 || p.times < 2 || p.times > 100) {
                 output.error("{}", "[village-view] 分钟数要 1～600，倍数要 2～100");
                 return;
