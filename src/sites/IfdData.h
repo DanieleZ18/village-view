@@ -17,6 +17,7 @@ struct Cell { int x, z; };
 struct Zone { int x, y, z, dx, dy, dz; };   // 西北下角和长度，人在 [x, x+dx+1) 这类框里
 struct Go { double at[3]; double look[3]; };
 struct Pit { char key; int x; int chestY; };
+struct Pos { int x, y, z; };
 
 inline constexpr Pod kPods[] = {{3000, -168, -169}, {3000, -152, -151}, {2998, -168, -169}, {2998, -152, -151}, {3002, -168, -169}, {3002, -152, -151}, {2996, -168, -169}, {2996, -152, -151}, {3004, -168, -169}, {3004, -152, -151}, {2994, -168, -169}, {2994, -152, -151}, {3006, -168, -169}, {3006, -152, -151}, {2992, -168, -169}, {2992, -152, -151}, {3008, -168, -169}, {3008, -152, -151}, {2990, -168, -169}, {2990, -152, -151}, {3010, -168, -169}, {3010, -152, -151}, {2988, -168, -169}, {2988, -152, -151}, {3012, -168, -169}, {3012, -152, -151}, {2986, -168, -169}, {2986, -152, -151}, {3014, -168, -169}, {3014, -152, -151}};
 inline constexpr Cell kBeds[] = {{3000, -160}, {2997, -164}, {2998, -164}, {2999, -164}, {3000, -164}, {3001, -164}, {3002, -164}, {2997, -162}, {2998, -162}, {2999, -162}, {3000, -162}, {3001, -162}, {3002, -162}, {2997, -160}, {2998, -160}, {2999, -160}, {3001, -160}, {3002, -160}, {2997, -158}, {2998, -158}, {2999, -158}, {3000, -158}, {3001, -158}, {3002, -158}, {2997, -156}, {2998, -156}, {2999, -156}, {3000, -156}, {3001, -156}, {3002, -156}};   // 床头；第一张是中心床
@@ -30,15 +31,17 @@ inline constexpr Zone kZone_r3 = {2960, 250, 120, 80, 90, 80};
 inline constexpr Zone kZone_t = {2960, 250, -200, 80, 90, 80};
 inline constexpr Zone kZone_r4 = {2960, 250, 200, 80, 90, 80};   // R4 村民安不安全（只有 mod 有）
 inline constexpr Zone kZone_t8 = {2960, 250, -200, 200, 90, 80};   // T8 铁傀儡送多远不占名额（只有 mod 有）
-inline constexpr Go kGo_r1 = {{3012.5, 284, -33.5}, {3012.5, 284.5, 0.5}};
+inline constexpr Zone kZone_r7 = {2960, 250, 280, 80, 90, 80};   // R7 三叉戟杀怪机（只有 mod 有，12-04）
+inline constexpr Go kGo_r1 = {{3018.5, 284, -33.5}, {3018.5, 284.5, 0.5}};
 inline constexpr Go kGo_r2 = {{3000.5, 318, 80.5}, {3000.5, 286, 80.6}};
 inline constexpr Go kGo_r3 = {{3000.5, 318, 160.5}, {3000.5, 286, 160.6}};
 inline constexpr Go kGo_t = {{3000.5, 300, -184.5}, {3000.5, 286, -160.5}};
 inline constexpr Go kGo_t_top = {{3000.5, 306, -159.5}, {3000.5, 286, -159.4}};
 inline constexpr Go kGo_r4 = {{3012.5, 298, 216.5}, {3012.5, 287, 240.5}};
 inline constexpr Go kGo_t8 = {{3060.5, 300, -184.5}, {3060.5, 286, -159.5}};
+inline constexpr Go kGo_r7 = {{3001.0, 288, 311.5}, {3001.0, 283.5, 321.0}};
 inline constexpr int kR1Z = 0;
-inline constexpr Pit kR1Pits[] = {{'A', 2988, 282}, {'B', 3000, 282}, {'C', 3012, 281}, {'D', 3024, 282}, {'E', 3036, 282}};
+inline constexpr Pit kR1Pits[] = {{'A', 2988, 282}, {'B', 3000, 282}, {'C', 3012, 281}, {'D', 3024, 282}, {'E', 3036, 282}, {'F', 3048, 282}};
 inline constexpr Cell kR3Spots3[] = {{2978, 153}, {2992, 153}, {2985, 167}};
 inline constexpr Cell kR3Spots4[] = {{3008, 152}, {3023, 152}, {3015, 167}};
 
@@ -424,10 +427,48 @@ inline constexpr std::string_view kR1Build[] = {
     R"c(setblock 3037 283 -1 hopper ["facing_direction"=4])c",
     R"c(setblock 3037 283 1 hopper ["facing_direction"=4])c",
     R"c(setblock 3036 282 0 chest ["minecraft:cardinal_direction"="north"])c",
+    R"c(fill 3044 281 -4 3052 289 4 air)c",
+    R"c(fill 3045 286 -3 3051 286 3 stone_bricks)c",
+    R"c(fill 3047 286 -1 3049 286 1 air)c",
+    R"c(fill 3045 287 -3 3051 287 -3 glass)c",
+    R"c(fill 3045 287 3 3051 287 3 glass)c",
+    R"c(fill 3045 287 -2 3045 287 2 glass)c",
+    R"c(fill 3051 287 -2 3051 287 2 glass)c",
+    R"c(fill 3045 288 -3 3051 288 -3 glass)c",
+    R"c(fill 3045 288 3 3051 288 3 glass)c",
+    R"c(fill 3045 288 -2 3045 288 2 glass)c",
+    R"c(fill 3051 288 -2 3051 288 2 glass)c",
+    R"c(fill 3046 283 -2 3050 283 -2 glass)c",
+    R"c(fill 3046 283 2 3050 283 2 glass)c",
+    R"c(fill 3046 283 -1 3046 283 1 glass)c",
+    R"c(fill 3050 283 -1 3050 283 1 glass)c",
+    R"c(fill 3047 283 -1 3049 283 1 air)c",
+    R"c(fill 3046 284 -2 3050 284 -2 glass)c",
+    R"c(fill 3046 284 2 3050 284 2 glass)c",
+    R"c(fill 3046 284 -1 3046 284 1 glass)c",
+    R"c(fill 3050 284 -1 3050 284 1 glass)c",
+    R"c(fill 3047 284 -1 3049 284 1 air)c",
+    R"c(fill 3046 285 -2 3050 285 -2 glass)c",
+    R"c(fill 3046 285 2 3050 285 2 glass)c",
+    R"c(fill 3046 285 -1 3046 285 1 glass)c",
+    R"c(fill 3050 285 -1 3050 285 1 glass)c",
+    R"c(fill 3047 285 -1 3049 285 1 air)c",
+    R"c(fill 3046 282 -2 3050 282 2 stone_bricks)c",
+    R"c(fill 3047 284 -1 3049 284 1 soul_campfire ["extinguished"=false,"minecraft:cardinal_direction"="north"])c",
+    R"c(setblock 3048 283 0 hopper ["facing_direction"=0])c",
+    R"c(setblock 3047 283 0 hopper ["facing_direction"=5])c",
+    R"c(setblock 3049 283 0 hopper ["facing_direction"=4])c",
+    R"c(setblock 3048 283 -1 hopper ["facing_direction"=3])c",
+    R"c(setblock 3048 283 1 hopper ["facing_direction"=2])c",
+    R"c(setblock 3047 283 -1 hopper ["facing_direction"=5])c",
+    R"c(setblock 3047 283 1 hopper ["facing_direction"=5])c",
+    R"c(setblock 3049 283 -1 hopper ["facing_direction"=4])c",
+    R"c(setblock 3049 283 1 hopper ["facing_direction"=4])c",
+    R"c(setblock 3048 282 0 chest ["minecraft:cardinal_direction"="north"])c",
 };
 
 inline constexpr std::string_view kR1Clear[] = {
-    R"c(fill 2983 280 -5 3041 289 5 air)c",
+    R"c(fill 2983 280 -5 3053 289 5 air)c",
 };
 
 inline constexpr std::string_view kR2Build[] = {
@@ -617,6 +658,108 @@ inline constexpr std::string_view kT8Build[] = {
 
 inline constexpr std::string_view kT8Clear[] = {
     R"c(fill 3011 286 -163 3106 288 -157 air)c",
+};
+
+inline constexpr int kR7X = 3000, kR7Z = 320, kR7F = 283;   // 井 x kR7X..+1、z kR7Z..+1，井底 y=kR7F
+// 四个活塞头进的格子（y=kR7F），顺序 西、东、北、南
+inline constexpr Cell kR7Heads[] = {{3000, 320}, {3001, 321}, {3001, 320}, {3000, 321}};
+inline constexpr std::string_view kR7Sides[] = {"西", "东", "北", "南"};
+inline constexpr Pos kR7Hoppers[] = {{3000, 282, 320}, {3001, 282, 320}, {3000, 282, 321}, {3001, 282, 321}};
+inline constexpr Pos kR7Chest = {3001, 281, 321}, kR7Disp = {3000, 288, 320}, kR7Red = {2999, 288, 320};
+inline constexpr Pos kR7BoxMin = {2994, 279, 309}, kR7BoxMax = {3007, 291, 327};
+inline constexpr std::string_view kR7Build[] = {
+    R"c(kill @e[type=thrown_trident,x=2994,y=279,z=309,dx=13,dy=12,dz=18])c",
+    R"c(kill @e[type=iron_golem,x=2994,y=279,z=309,dx=13,dy=12,dz=18])c",
+    R"c(kill @e[type=item,x=2994,y=279,z=309,dx=13,dy=12,dz=18])c",
+    R"c(fill 2994 279 309 3007 291 327 air)c",
+    R"c(fill 2998 287 310 3004 287 312 glass)c",
+    R"c(setblock 3000 282 320 hopper ["facing_direction"=5])c",
+    R"c(setblock 3001 282 320 hopper ["facing_direction"=3])c",
+    R"c(setblock 3000 282 321 hopper ["facing_direction"=5])c",
+    R"c(setblock 3001 282 321 hopper ["facing_direction"=0])c",
+    R"c(setblock 3001 281 321 chest ["minecraft:cardinal_direction"="north"])c",
+    R"c(fill 2999 283 319 3002 283 319 glass)c",
+    R"c(fill 2999 283 322 3002 283 322 glass)c",
+    R"c(fill 2999 283 320 2999 283 321 glass)c",
+    R"c(fill 3002 283 320 3002 283 321 glass)c",
+    R"c(fill 2999 284 319 3002 284 319 glass)c",
+    R"c(fill 2999 284 322 3002 284 322 glass)c",
+    R"c(fill 2999 284 320 2999 284 321 glass)c",
+    R"c(fill 3002 284 320 3002 284 321 glass)c",
+    R"c(fill 2999 285 319 3002 285 319 glass)c",
+    R"c(fill 2999 285 322 3002 285 322 glass)c",
+    R"c(fill 2999 285 320 2999 285 321 glass)c",
+    R"c(fill 3002 285 320 3002 285 321 glass)c",
+    R"c(fill 2999 286 319 3002 286 319 glass)c",
+    R"c(fill 2999 286 322 3002 286 322 glass)c",
+    R"c(fill 2999 286 320 2999 286 321 glass)c",
+    R"c(fill 3002 286 320 3002 286 321 glass)c",
+    R"c(setblock 3000 288 320 dispenser ["facing_direction"=0,"triggered_bit"=false])c",
+};
+
+inline constexpr std::string_view kR7Pistons0[] = {
+    R"c(setblock 2999 283 320 piston ["facing_direction"=5])c",
+    R"c(setblock 3002 283 321 piston ["facing_direction"=4])c",
+    R"c(setblock 3001 283 319 piston ["facing_direction"=3])c",
+    R"c(setblock 3000 283 322 piston ["facing_direction"=2])c",
+};
+
+inline constexpr std::string_view kR7Pistons1[] = {
+    R"c(setblock 2999 283 320 piston ["facing_direction"=4])c",
+    R"c(setblock 3002 283 321 piston ["facing_direction"=5])c",
+    R"c(setblock 3001 283 319 piston ["facing_direction"=2])c",
+    R"c(setblock 3000 283 322 piston ["facing_direction"=3])c",
+};
+
+inline constexpr std::span<std::string_view const> kR7Pistons[] = {kR7Pistons0, kR7Pistons1};   // 0 照文档，1 反过来
+inline constexpr std::string_view kR7Obs0[] = {
+    R"c(setblock 2998 283 320 observer ["minecraft:facing_direction"="west","powered_bit"=false])c",
+    R"c(setblock 2997 283 320 observer ["minecraft:facing_direction"="east","powered_bit"=false])c",
+    R"c(setblock 3003 283 321 observer ["minecraft:facing_direction"="east","powered_bit"=false])c",
+    R"c(setblock 3004 283 321 observer ["minecraft:facing_direction"="west","powered_bit"=false])c",
+    R"c(setblock 3001 283 318 observer ["minecraft:facing_direction"="north","powered_bit"=false])c",
+    R"c(setblock 3001 283 317 observer ["minecraft:facing_direction"="south","powered_bit"=false])c",
+    R"c(setblock 3000 283 323 observer ["minecraft:facing_direction"="south","powered_bit"=false])c",
+    R"c(setblock 3000 283 324 observer ["minecraft:facing_direction"="north","powered_bit"=false])c",
+};
+
+inline constexpr std::string_view kR7Obs1[] = {
+    R"c(setblock 2998 283 320 observer ["minecraft:facing_direction"="east","powered_bit"=false])c",
+    R"c(setblock 2997 283 320 observer ["minecraft:facing_direction"="west","powered_bit"=false])c",
+    R"c(setblock 3003 283 321 observer ["minecraft:facing_direction"="west","powered_bit"=false])c",
+    R"c(setblock 3004 283 321 observer ["minecraft:facing_direction"="east","powered_bit"=false])c",
+    R"c(setblock 3001 283 318 observer ["minecraft:facing_direction"="south","powered_bit"=false])c",
+    R"c(setblock 3001 283 317 observer ["minecraft:facing_direction"="north","powered_bit"=false])c",
+    R"c(setblock 3000 283 323 observer ["minecraft:facing_direction"="north","powered_bit"=false])c",
+    R"c(setblock 3000 283 324 observer ["minecraft:facing_direction"="south","powered_bit"=false])c",
+};
+
+inline constexpr std::span<std::string_view const> kR7Obs[] = {kR7Obs0, kR7Obs1};   // 0 照文档（脸），1 转 180°
+inline constexpr std::string_view kR7ObsOff[] = {
+    R"c(setblock 2998 283 320 air)c",
+    R"c(setblock 2997 283 320 air)c",
+    R"c(setblock 3003 283 321 air)c",
+    R"c(setblock 3004 283 321 air)c",
+    R"c(setblock 3001 283 318 air)c",
+    R"c(setblock 3001 283 317 air)c",
+    R"c(setblock 3000 283 323 air)c",
+    R"c(setblock 3000 283 324 air)c",
+};
+
+inline constexpr std::string_view kR7Wet[] = {
+    R"c(fill 3000 283 320 3001 283 321 water replace air)c",
+};
+
+inline constexpr std::string_view kR7Dry[] = {
+    R"c(fill 3000 283 320 3001 283 321 air replace water)c",
+    R"c(fill 3000 283 320 3001 283 321 air replace flowing_water)c",
+};
+
+inline constexpr std::string_view kR7Clear[] = {
+    R"c(kill @e[type=thrown_trident,x=2994,y=279,z=309,dx=13,dy=12,dz=18])c",
+    R"c(kill @e[type=iron_golem,x=2994,y=279,z=309,dx=13,dy=12,dz=18])c",
+    R"c(kill @e[type=item,x=2994,y=279,z=309,dx=13,dy=12,dz=18])c",
+    R"c(fill 2994 279 309 3007 291 327 air)c",
 };
 
 } // namespace vv::ifd::data

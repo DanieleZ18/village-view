@@ -52,6 +52,9 @@ public:
     std::vector<std::string>                                            log;
     std::vector<std::string>                                            unknown;
     std::map<std::tuple<int, int, int>, std::string>                    blocks;
+    std::map<std::tuple<int, int, int>, std::string>                    states; // the "[...]" written with setblock / fill
+    std::map<std::tuple<int, int, int>, vv::ifd::ContainerInfo>         boxes;  // contents of dispensers, chests, hoppers
+    std::function<void()>                                               onSim;  // a test's own fake rule, run every tick
     std::map<std::int64_t, Ent>                                         ents;
     std::int64_t                                                        nextId = 1;
     Vec3                                                                pl{0, 70, 0};
@@ -91,6 +94,17 @@ public:
         }
         return old != type;
     }
+    bool setS(int x, int y, int z, std::string const& type, std::string const& st) {
+        bool changed = setB(x, y, z, type);
+        auto key     = std::make_tuple(x, y, z);
+        auto old     = states.contains(key) ? states[key] : std::string();
+        if (type == "minecraft:air" || st.empty()) {
+            states.erase(key);
+        } else {
+            states[key] = st;
+        }
+        return changed || old != st;
+    }
     int count(char const* type) const {
         return static_cast<int>(std::count_if(ents.begin(), ents.end(), [&](auto const& kv) { return kv.second.type == type; }));
     }
@@ -121,7 +135,12 @@ public:
     [[nodiscard]] int                 timeOfDay() const override { return ((tod % 24000) + 24000) % 24000; }
     [[nodiscard]] std::string         block(BlockPos const& p) const override { return getB(p.x, p.y, p.z); }
     [[nodiscard]] std::vector<BlockPos> containers(vv::BlockBox const&) const override { return {}; }
-    [[nodiscard]] std::optional<vv::ifd::ContainerInfo> container(BlockPos const&) const override { return std::nullopt; }
+    [[nodiscard]] std::optional<vv::ifd::ContainerInfo> container(BlockPos const& p) const override {
+        auto b = getB(p.x, p.y, p.z);
+        if (b != "minecraft:dispenser" && b != "minecraft:chest" && b != "minecraft:hopper") return std::nullopt;
+        auto it = boxes.find({p.x, p.y, p.z});
+        return it == boxes.end() ? vv::ifd::ContainerInfo{} : it->second;
+    }
     [[nodiscard]] std::vector<vv::ifd::EntityRef> entities(std::string_view type, Vec3 const& c, double r) const override {
         std::vector<vv::ifd::EntityRef> out;
         for (auto const& [id, e] : ents) {
@@ -175,15 +194,29 @@ public:
             if (auto cut = w.find('['); cut != std::string::npos) w = w.substr(0, cut);
             return "minecraft:" + w;
         };
-        if (a[0] == "setblock") return setB(inum(1), inum(2), inum(3), name(4));
+        auto state = [&](std::size_t i) { return a.size() > i && a[i].starts_with("[") ? a[i] : std::string(); };
+        if (a[0] == "setblock") return setS(inum(1), inum(2), inum(3), name(4), state(5));
         if (a[0] == "fill") {
             int  x1 = inum(1), y1 = inum(2), z1 = inum(3), x2 = inum(4), y2 = inum(5), z2 = inum(6);
             auto type = name(7);
+            auto st   = state(8);
+            auto i    = st.empty() ? 8u : 9u;
+            auto only = a.size() > i + 1 && a[i] == "replace" ? name(i + 1) : std::string();
             int  n    = 0;
             for (int x = std::min(x1, x2); x <= std::max(x1, x2); ++x)
                 for (int y = std::min(y1, y2); y <= std::max(y1, y2); ++y)
-                    for (int z = std::min(z1, z2); z <= std::max(z1, z2); ++z) n += setB(x, y, z, type) ? 1 : 0;
+                    for (int z = std::min(z1, z2); z <= std::max(z1, z2); ++z) {
+                        if (!only.empty() && getB(x, y, z) != only) continue;
+                        n += setS(x, y, z, type, st) ? 1 : 0;
+                    }
             return n > 0;
+        }
+        // replaceitem block x y z slot.container 0 keep <item> <n>: only an empty container takes it
+        if (a[0] == "replaceitem" && a.size() >= 10 && a[1] == "block" && a[5] == "slot.container" && a[7] == "keep") {
+            auto key = std::make_tuple(inum(2), inum(3), inum(4));
+            if (getB(inum(2), inum(3), inum(4)) != "minecraft:dispenser" || !boxes[key].sig.empty()) return false;
+            boxes[key].sig = "0:" + name(8) + ":" + a[9] + ";";
+            return true;
         }
         if (a[0] == "summon") {
             auto type  = a.at(1) == "villager" ? std::string(VILLAGER) : "minecraft:" + a.at(1);
@@ -297,6 +330,7 @@ public:
                 return it == ents.end() || vv::boxDistance(villageBox, it->second.pos) > kFakeLeave;
             });
             flush();
+            if (onSim) onSim();
             sites->onTick();
             simTick();
             if (stop && i % 20 == 0 && stop()) return true;
@@ -491,7 +525,7 @@ TEST_CASE("ifd sites: the whole test village flow in the fake world (smoke.mjs)"
     cmd("go_r1");
     cmd("r1_build");
     cmd("r1_drop");
-    CHECK_EQ(w.count(GOLEM), 5);
+    CHECK_EQ(w.count(GOLEM), 6);
     cmd("r1_check");
     CHECK(w.seen("R1 结果"));
 
@@ -572,7 +606,7 @@ TEST_CASE("ifd sites: go remembers where you came from; unknown names are report
     s.command("t_nope", w.pl);
     CHECK(w.seen("不认识的指令：t_nope"));
     CHECK(std::find(Sites::names().begin(), Sites::names().end(), "t_p5") != Sites::names().end());
-    CHECK_EQ(Sites::names().size(), 60u);
+    CHECK_EQ(Sites::names().size(), 69u);
 }
 
 TEST_CASE("ifd sites: R4 builds the villager safety stand; building again replaces the test villagers") {
@@ -633,6 +667,227 @@ TEST_CASE("ifd sites: T8 catches a test village golem and moves it out until it 
     CHECK_EQ(w.getB(3050, P, TZ), "minecraft:air");
     for (auto const& l : w.log) CHECK(!has(l, "出错了") && !has(l, "全失败了"));
     CHECK(w.unknown.empty());
+}
+
+TEST_CASE("ifd sites: R1 has a sixth pit, a lit soul campfire without lava, and times its golem") {
+    FakeWorld w;
+    Sites     s(w);
+    w.sites  = &s;
+    auto cmd = [&](char const* n) { s.command(n, w.pl); };
+    cmd("go_r1");
+    CHECK(std::abs(w.pl.x - 3018.5) < 0.01); // the stand moved to the middle of the six pits
+    cmd("r1_build");
+    CHECK(w.seen("往六个坑里丢铁傀儡"));
+    CHECK_EQ(w.getB(3048, P - 2, 0), "minecraft:soul_campfire");
+    CHECK(has(w.states[{3048, P - 2, 0}], "\"extinguished\"=false"));
+    CHECK_EQ(w.getB(3048, P - 1, 0), "minecraft:air"); // no lava in this pit
+    CHECK_EQ(w.getB(3048, P - 4, 0), "minecraft:chest");
+    CHECK_EQ(w.getB(3036, P - 2, 0), "minecraft:magma"); // the fifth pit is where it was
+    cmd("r1_drop");
+    CHECK_EQ(w.count(GOLEM), 6);
+    std::int64_t soul = 0;
+    for (auto const& [id, e] : w.ents) {
+        if (e.type == GOLEM && std::abs(e.pos.x - 3048.5) < 0.01) soul = id;
+    }
+    CHECK(soul != 0);
+    w.advance(499);
+    w.kill(soul, "fire");
+    w.advance(2);
+    cmd("r1_check");
+    CHECK(w.seen("灵魂营火（不放岩浆）：死了 1 只，平均 25 秒死，最慢 25 秒"));
+    CHECK(w.seen("岩浆块（不放岩浆）：死了 0 只"));
+    cmd("r1_clear");
+    CHECK_EQ(w.getB(3048, P - 2, 0), "minecraft:air");
+    CHECK(w.unknown.empty());
+}
+
+namespace {
+
+// R7's fake redstone: a side's piston head comes and goes (every 8 ticks) when its piston and both observers carry the
+// states listed in `works` for that side; a redstone block by the dispenser shoots what it holds into the pit.
+struct R7Rule {
+    FakeWorld&                                       w;
+    std::map<std::tuple<int, int, int>, std::string> works;
+    std::vector<int>                                 sides{0, 1, 2, 3};
+
+    void learn(std::span<std::string_view const> lines) {
+        for (auto line : lines) {
+            auto a = words(std::string(line));
+            works[{std::stoi(a[1]), std::stoi(a[2]), std::stoi(a[3])}] = a[5];
+        }
+    }
+    bool sideWorks(int i, int pistons, int observers) const {
+        for (auto line : {d::kR7Pistons[pistons][i], d::kR7Obs[observers][2 * i], d::kR7Obs[observers][2 * i + 1]}) {
+            auto a   = words(std::string(line));
+            auto key = std::make_tuple(std::stoi(a[1]), std::stoi(a[2]), std::stoi(a[3]));
+            auto st  = w.states.find(key);
+            auto ok  = works.find(key);
+            if (st == w.states.end() || ok == works.end() || st->second != ok->second) return false;
+        }
+        return true;
+    }
+    void tick(int pistons, int observers) {
+        for (int i : sides) {
+            if (!sideWorks(i, pistons, observers)) continue;
+            auto const& h = d::kR7Heads[i];
+            w.setB(h.x, d::kR7F, h.z, w.t % 8 < 4 ? "minecraft:piston_arm_collision" : "minecraft:air");
+        }
+        auto const& r   = d::kR7Red;
+        auto&       box = w.boxes[{d::kR7Disp.x, d::kR7Disp.y, d::kR7Disp.z}];
+        if (w.getB(r.x, r.y, r.z) == "minecraft:redstone_block" && has(box.sig, "minecraft:trident")) {
+            box.sig.clear();
+            w.spawn("minecraft:thrown_trident", {d::kR7X + 0.5, static_cast<double>(d::kR7F), d::kR7Z + 0.5});
+        }
+    }
+};
+
+} // namespace
+
+TEST_CASE("ifd sites: R7 tries the four piston and observer sets until the heads move, then fires and times a golem dry and wet") {
+    FakeWorld w;
+    Sites     s(w);
+    w.sites  = &s;
+    auto cmd = [&](char const* n) { s.command(n, w.pl); };
+    // Fake game: the piston numbers point the other way round (set 1), observers as documented (set 0).
+    R7Rule rule{w};
+    rule.learn(d::kR7Pistons[1]);
+    rule.learn(d::kR7Obs[0]);
+    w.onSim = [&] { rule.tick(1, 0); };
+
+    cmd("r7_build");
+    CHECK(w.seen("人不在场地旁边，先输 go_r7"));
+    cmd("go_r7");
+    CHECK(std::abs(w.pl.x - 3001.0) < 0.01 && std::abs(w.pl.z - 311.5) < 0.01);
+    CHECK_EQ(w.getB(3001, 287, 311), "minecraft:air"); // not built yet: nothing under the stand
+    cmd("r7_build");
+    CHECK(w.seen("R7 搭好了"));
+    CHECK_EQ(w.getB(3001, 287, 311), "minecraft:glass");
+    CHECK_EQ(w.getB(d::kR7Disp.x, d::kR7Disp.y, d::kR7Disp.z), "minecraft:dispenser");
+    CHECK_EQ(w.getB(d::kR7Chest.x, d::kR7Chest.y, d::kR7Chest.z), "minecraft:chest");
+    for (auto const& h : d::kR7Hoppers) CHECK_EQ(w.getB(h.x, h.y, h.z), "minecraft:hopper");
+    w.advance(20 * 30, [&] { return w.seen("可以 r7_fire 了") || w.seen("进去看看"); });
+    CHECK(w.seen("活塞没动，换第 2 种朝向再看"));
+    CHECK(w.seen("活塞没动，换第 3 种朝向再看"));
+    CHECK(!w.seen("换第 4 种"));
+    CHECK(w.seen("四个活塞都在动，一秒伸 "));
+    CHECK(w.seen("活塞反过来才动"));
+    CHECK(w.seen("可以 r7_fire 了"));
+    CHECK(!w.seen("伸得比半秒一下慢"));
+    auto const& clock = w.streams["tests"].back();
+    CHECK(clock.value("kind", "") == "r7_clock" && clock.value("result", "") == "moving");
+    CHECK(clock.value("pistonFlip", false) && !clock.value("obsFlip", true));
+    // The observers went off and back on with every try; the pistons were swapped only once.
+    for (int i = 0; i < 4; ++i) CHECK(rule.sideWorks(i, 1, 0));
+
+    cmd("r7_fire");
+    CHECK(w.seen("发射器里放了一把普通三叉戟"));
+    w.advance(80);
+    CHECK(w.seen("三叉戟落到井里了，可以 r7_drop 了"));
+    CHECK_EQ(w.count("minecraft:thrown_trident"), 1);
+    CHECK_EQ(w.getB(d::kR7Red.x, d::kR7Red.y, d::kR7Red.z), "minecraft:air");
+
+    // An enchanted trident put in by hand is used as it is, never replaced.
+    w.boxes[{d::kR7Disp.x, d::kR7Disp.y, d::kR7Disp.z}].sig = "3:minecraft:trident:1;";
+    auto k0 = w.log.size();
+    cmd("r7_fire");
+    CHECK(w.seen("用发射器里那把三叉戟", k0));
+    w.advance(80);
+    CHECK(w.seen("井里有 2 把三叉戟", k0));
+
+    auto chest = std::make_tuple(d::kR7Chest.x, d::kR7Chest.y, d::kR7Chest.z);
+    auto drop  = [&](int ticks, int iron, char const* expect) {
+        auto from = w.log.size();
+        cmd("r7_drop");
+        std::int64_t id = 0;
+        for (auto const& [eid, e] : w.ents) {
+            if (e.type == GOLEM) id = eid;
+        }
+        CHECK(id != 0);
+        cmd("r7_drop");
+        CHECK(w.seen("上一只还没死", from));
+        w.advance(ticks - 1);
+        w.boxes[chest].iron += iron; // the hoppers carried the drops down
+        w.kill(id, "projectile");
+        w.advance(1);
+        cmd("r7_drop");
+        CHECK(w.seen("上一只的铁还在数", from));
+        w.advance(70);
+        CHECK(w.seen(expect, from));
+    };
+    drop(130, 4, "R7 干的：6.5 秒死，铁锭 4");
+    auto const& dry = w.streams["tests"].back();
+    CHECK(dry.value("kind", "") == "r7" && !dry.value("wet", true) && dry.value("iron", 0) == 4);
+    CHECK(dry.value("cause", "") == "projectile" && dry.value("pistonFlip", false));
+
+    cmd("r7_wet");
+    CHECK(w.seen("井底放水了"));
+    for (auto const& h : d::kR7Heads) {
+        auto b = w.getB(h.x, d::kR7F, h.z);
+        CHECK(b == "minecraft:water" || b == "minecraft:piston_arm_collision"); // a head sticking out keeps its cell
+    }
+    drop(50, 3, "R7 泡水：2.5 秒死，铁锭 3");
+    CHECK(w.streams["tests"].back().value("wet", false));
+
+    k0 = w.log.size();
+    cmd("r7_check");
+    CHECK(w.seen("井里三叉戟 2 把，泡水", k0));
+    w.advance(80);
+    CHECK(w.seen("四个活塞都在动", k0));
+    CHECK(!w.seen("可以 r7_fire 了", k0));
+
+    w.onSim = {};
+    cmd("r7_dry");
+    w.advance(20);
+    for (auto const& h : d::kR7Heads) CHECK(w.getB(h.x, d::kR7F, h.z) != "minecraft:water");
+    cmd("r7_clear");
+    CHECK(w.seen("R7 拆掉了"));
+    CHECK_EQ(w.count("minecraft:thrown_trident"), 0);
+    CHECK_EQ(w.getB(d::kR7Disp.x, d::kR7Disp.y, d::kR7Disp.z), "minecraft:air");
+    for (auto const& l : w.log) CHECK(!has(l, "出错了") && !has(l, "指令失败"));
+    for (auto const& c : w.unknown) std::printf("    unknown command: %s\n", c.c_str());
+    CHECK(w.unknown.empty());
+}
+
+TEST_CASE("ifd sites: R7 names the sides that stay still, and goes back to the documented set when nothing ever moves") {
+    {
+        FakeWorld w;
+        Sites     s(w);
+        w.sites = &s;
+        R7Rule rule{w};
+        rule.learn(d::kR7Pistons[0]);
+        rule.learn(d::kR7Obs[0]);
+        rule.sides = {0, 1, 3}; // the north piston never moves
+        w.onSim    = [&] { rule.tick(0, 0); };
+        s.command("go_r7", w.pl);
+        s.command("r7_build", w.pl);
+        w.advance(20 * 10);
+        CHECK(w.seen("北的活塞没动，输 r7_kick"));
+        CHECK(!w.seen("换第 2 种")); // some moved: the numbers are right, no other set is tried
+        CHECK(w.streams["tests"].back().value("result", "") == "partly");
+    }
+    {
+        FakeWorld w;
+        Sites     s(w);
+        w.sites = &s;
+        R7Rule rule{w};
+        rule.learn(d::kR7Pistons[0]);
+        rule.learn(d::kR7Obs[0]);
+        s.command("go_r7", w.pl);
+        s.command("r7_build", w.pl); // no onSim: nothing ever moves
+        w.advance(20 * 20);
+        CHECK(w.seen("换第 4 种朝向再看"));
+        CHECK(w.seen("四种朝向都没读到活塞在动，换回第一种了，进去看看"));
+        for (int i = 0; i < 4; ++i) CHECK(rule.sideWorks(i, 0, 0)); // back on the documented set
+        CHECK(w.streams["tests"].back().value("result", "") == "none");
+        s.command("r7_check", w.pl);
+        w.advance(80);
+        CHECK(w.seen("井里三叉戟 0 把，干的"));
+        CHECK(w.seen("活塞没动，输 r7_kick"));
+        s.command("r7_fire", w.pl);
+        w.advance(80); // the fake dispenser never fires without the rule
+        CHECK(w.seen("发射器没射出去"));
+        CHECK(w.unknown.empty());
+    }
 }
 
 TEST_CASE("ifd stats: the short chat line keeps the segment marker, the numbers and the notes") {

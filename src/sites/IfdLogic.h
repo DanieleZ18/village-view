@@ -1,6 +1,7 @@
 #pragma once
 // The iron farm design test sites (workbench pack 1.3.2: tools/main.js plus the pack's functions), as plain C++:
 // main tower counter, the R1-R3 comparison sites, the test village with its auto runs and gold maps.
+// Added in the mod only: R4 (villager safety stand), T8 (how far a golem must go), R7 (trident killer, 12-04).
 // The game is reached only through World: the mod implements it with LeviLamina (sites/IfdGame.cpp),
 // the core tests with a small fake world. Building and changing the sites only runs vanilla commands.
 // This folder is specific to one video and can be dropped as a whole.
@@ -73,6 +74,8 @@ public:
     void onCatSpawn(Vec3 const& pos);
     void onItemSpawn(Vec3 const& pos);
     void onTick(); // every server tick
+
+    static constexpr int kPits = 6; // R1 pits (A..F); checked against the site data in IfdLogic.cpp
 
     [[nodiscard]] bool watchesItems() const; // R1 golems around: item spawns are wanted
     [[nodiscard]] bool knows(std::int64_t id) const;
@@ -164,6 +167,20 @@ private:
     void go(std::string const& zone, std::optional<Vec3> src);
     void back(std::optional<Vec3> src);
 
+    // R7: trident killer (12-04)
+    void r7Build();
+    void r7Apply(int combo);
+    void r7Watch(bool search);
+    void r7Sample();
+    void r7Verdict();
+    void r7Fire(std::optional<Vec3> src);
+    void r7FireReport();
+    void r7Drop(std::optional<Vec3> src);
+    void r7Died(double took, std::string const& cause);
+    void r7Check(std::optional<Vec3> src);
+    int  r7Tridents() const;
+    ContainerSum r7Boxes(bool* trident) const;
+
     // T8: how far a golem must go before it stops taking a golem place (12-03)
     void t8Start(std::optional<Vec3> src);
     void t8Capture(std::int64_t id, Vec3 const& at);
@@ -180,9 +197,9 @@ private:
     std::map<std::string, int>              mBoardRows;
     bool                                    mBoardReady = false;
 
-    int                                     mR1Died[5]{};
-    std::vector<double>                     mR1Kt[5];
-    std::vector<double>                     mR1Items[5];
+    int                                     mR1Died[kPits]{};
+    std::vector<double>                     mR1Kt[kPits];
+    std::vector<double>                     mR1Items[kPits];
     std::uint64_t                           mR1LastDeath = 0;
 
     int                                     mR3Round = 0;
@@ -217,6 +234,30 @@ private:
         Vec3          at;             // where the golem was last seen
     };
     std::optional<T8> mT8;
+
+    struct R7 {
+        int  gen   = 0;     // bumped on build and clear: timers from before are dropped
+        int  combo = 0;     // piston and observer states in use: piston set combo / 2, observer set combo % 2
+        bool wet   = false;
+        struct Watch {
+            std::uint64_t until  = 0;
+            int           seen[4]{}; // times each piston head showed up in its cell
+            bool          prev[4]{};
+            bool          search = false; // after building: no movement at all tries the next of the four combos
+        };
+        std::optional<Watch> watch;
+        struct Golem {
+            std::int64_t  id = 0;
+            std::uint64_t t0 = 0;
+            ContainerSum  base;
+            bool          wet    = false;
+            bool          dead   = false;
+            bool          warned = false;
+        };
+        std::optional<Golem> golem;
+        bool                 firing = false;
+    };
+    R7 mR7;
 
     std::multimap<std::uint64_t, std::function<void()>> mTimers;
     std::uint64_t                                       mNextSecond = 0;

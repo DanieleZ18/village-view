@@ -281,8 +281,8 @@ public:
         return std::format("{:04}-{:02}-{:02}", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday);
     }
 
-    // Items near R1 (the only polled entities): every one in the box around the five pits.
-    [[nodiscard]] std::vector<EntityRef> r1Items() const { return entities("minecraft:item", {3012, 285, 0}, 40); }
+    // Items near R1 (the only polled entities): every one in the box around the six pits.
+    [[nodiscard]] std::vector<EntityRef> r1Items() const { return entities("minecraft:item", {3018, 285, 0}, 40); }
 
 private:
     ::Player* thePlayer() const {

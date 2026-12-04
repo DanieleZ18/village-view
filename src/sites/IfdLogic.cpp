@@ -27,11 +27,12 @@ constexpr std::uint64_t AUTO_MAX = 20 * 60 * 20, SETTLE = 10 * 20, FIRST_WAIT = 
 constexpr int           SHIFTS[] = {0, 10000};
 constexpr int           LEAD     = 300; // ticks before a work shift starts
 
-char const* const PIT_LABEL[] = {"下半砖", "整块石砖", "打开的栅栏门", "营火（不放岩浆）", "岩浆块（不放岩浆）"};
+char const* const PIT_LABEL[] = {"下半砖", "整块石砖", "打开的栅栏门", "营火（不放岩浆）", "岩浆块（不放岩浆）", "灵魂营火（不放岩浆）"};
+static_assert(std::size(data::kR1Pits) == Sites::kPits && std::size(PIT_LABEL) == Sites::kPits);
 
 bool in(double v, double lo, double hi) { return v >= lo && v < hi; }
 
-bool inR1(Vec3 const& l) { return in(l.x, 2982, 3042) && in(l.z, -6, 6) && in(l.y, 270, 300); }
+bool inR1(Vec3 const& l) { return in(l.x, 2982, 3054) && in(l.z, -6, 6) && in(l.y, 270, 300); }
 bool inR3(Vec3 const& l) { return in(l.x, 2970, 3030) && in(l.z, 145, 175) && in(l.y, 270, 300); }
 bool inT(Vec3 const& l) { return in(l.x, TX - 18, TX + 19) && in(l.z, TZ - 15, TZ + 16) && in(l.y, 276, 298); }
 
@@ -43,6 +44,7 @@ bool near(std::optional<Vec3> const& l, std::string_view zone) {
     if (zone == "r2") return in(l->z, 40, 120);
     if (zone == "r3") return in(l->z, 120, 200);
     if (zone == "r4") return in(l->z, 200, 280);
+    if (zone == "r7") return in(l->z, 280, 360);
     return in(l->z, -200, -120);
 }
 
@@ -53,6 +55,7 @@ data::Zone const* zoneOf(std::string_view z) {
     if (z == "r4") return &data::kZone_r4;
     if (z == "t") return &data::kZone_t;
     if (z == "t8") return &data::kZone_t8;
+    if (z == "r7") return &data::kZone_r7;
     return nullptr;
 }
 
@@ -64,6 +67,7 @@ data::Go const* goOf(std::string_view z) {
     if (z == "t") return &data::kGo_t;
     if (z == "t_top") return &data::kGo_t_top;
     if (z == "t8") return &data::kGo_t8;
+    if (z == "r7") return &data::kGo_r7;
     return nullptr;
 }
 
@@ -71,6 +75,12 @@ data::Go const* goOf(std::string_view z) {
 constexpr int           T8_STEPS[] = {0, 8, 16, 24, 32, 40, 48, 56, 64};
 constexpr std::uint64_t T8_EVERY   = 40 * 20;
 constexpr std::uint64_t T8_JOIN    = 10 * 20; // a golem not on the list this long after capture never joined it
+
+// R7 (12-04): watch the four piston heads this long; warn when a golem lives this long.
+constexpr std::uint64_t R7_WATCH = 3 * 20;
+constexpr std::uint64_t R7_SLOW  = 120 * 20;
+constexpr char const*   ARM      = "minecraft:piston_arm_collision";
+constexpr char const*   TRIDENT  = "minecraft:thrown_trident";
 
 int sizeIndex(int size) {
     for (int i = 0; i < static_cast<int>(std::size(data::kSizes)); ++i) {
@@ -86,7 +96,7 @@ std::span<std::string_view const> killFor(std::string const& kill) {
 
 int nearestPit(Vec3 const& l) {
     int best = 0;
-    for (int i = 1; i < 5; ++i) {
+    for (int i = 1; i < Sites::kPits; ++i) {
         if (std::abs(data::kR1Pits[i].x + 0.5 - l.x) < std::abs(data::kR1Pits[best].x + 0.5 - l.x)) best = i;
     }
     return best;
@@ -127,7 +137,8 @@ std::vector<std::string> const& Sites::names() {
             "t_v10",     "t_work",    "t_start",    "t_stop",      "t_show",     "t_real",     "t_instant",
             "t_wet",     "t_lava",    "t_fire",     "t_auto_a",    "t_auto_b",   "t_auto_c",   "t_auto_stop",
             "t_maps",    "t_forget",  "go_r4",      "r4_build",    "r4_clear",   "go_t8",      "t8_build",
-            "t8_start",  "t8_stop",   "t8_clear",
+            "t8_start",  "t8_stop",   "t8_clear",   "go_r7",       "r7_build",   "r7_fire",    "r7_wet",
+            "r7_dry",    "r7_drop",   "r7_check",   "r7_kick",     "r7_clear",
         };
         for (int s : data::kSizes) v.push_back(std::format("t_p{}", s));
         return v;
@@ -280,7 +291,7 @@ void Sites::board(bool force) {
 // ---------- R1: one golem into each of the five pits ----------
 
 void Sites::r1Reset() {
-    for (int i = 0; i < 5; ++i) {
+    for (int i = 0; i < kPits; ++i) {
         mR1Died[i] = 0;
         mR1Kt[i].clear();
         mR1Items[i].clear();
@@ -295,7 +306,7 @@ void Sites::trackSummoned(Vec3 const& at, std::string const& whereTag) {
 
 void Sites::r1Drop(std::optional<Vec3> src) {
     if (!near(where(src), "r1")) return say("人不在 R1 旁边，先输 go_r1");
-    for (int i = 0; i < 5; ++i) {
+    for (int i = 0; i < kPits; ++i) {
         auto const& pit = data::kR1Pits[i];
         Vec3        at{pit.x + 0.5, static_cast<double>(P + 1), 0.5};
         if (!mW.run(std::format("summon iron_golem {} {} {}", at.x, at.y, at.z))) {
@@ -304,12 +315,12 @@ void Sites::r1Drop(std::optional<Vec3> src) {
         }
         trackSummoned(at, std::string("R1") + pit.key);
     }
-    say("五个坑各丢了一只，都死了再丢，丢够 5 轮输 r1_check");
+    say("六个坑各丢了一只，都死了再丢，丢够 5 轮输 r1_check");
 }
 
 void Sites::r1Check() {
     std::vector<std::string> out;
-    for (int i = 0; i < 5; ++i) {
+    for (int i = 0; i < kPits; ++i) {
         auto const&           pit = data::kR1Pits[i];
         std::vector<BlockPos> locs{
             {pit.x, pit.chestY, data::kR1Z}
@@ -842,7 +853,7 @@ void Sites::tMaps(std::optional<Vec3> src) {
 void Sites::go(std::string const& zone, std::optional<Vec3> src) {
     auto p = where(src);
     if (!p) return;
-    if (!near(p, "r1") && !near(p, "r2") && !near(p, "r3") && !near(p, "r4") && !near(p, "t") && !near(p, "t8")) {
+    if (!near(p, "r1") && !near(p, "r2") && !near(p, "r3") && !near(p, "r4") && !near(p, "t") && !near(p, "t8") && !near(p, "r7")) {
         auto state    = mW.load("ifd").value_or(nlohmann::json::object());
         if (!state.is_object()) state = nlohmann::json::object();
         state["back"] = {p->x, p->y, p->z};
@@ -868,6 +879,231 @@ void Sites::back(std::optional<Vec3> src) {
     auto const& b = (*state)["back"];
     if (!mW.run(std::format("tp @s {} {} {}", b[0].get<double>(), b[1].get<double>(), b[2].get<double>()))) return say("传送失败");
     say("回原处了");
+}
+
+// ---------- R7: trident killer (12-04) ----------
+// Laid out from the wiki's trident killer sketch, never built in the game before: which way the piston and observer
+// numbers point is not confirmed. After building, the four piston heads are read every tick for three seconds; with none
+// moving, the next of four state sets is tried (pistons as documented or reversed, observers as documented or turned round).
+
+void Sites::r7Build() {
+    mR7 = R7{mR7.gen + 1};
+    std::erase_if(mTags, [](auto const& kv) { return kv.second.where == "R7"; });
+    runQuiet(data::kR7Build);
+    runQuiet(data::kR7Pistons[0]);
+    runQuiet(data::kR7Obs[0]);
+    say("R7 搭好了，先看活塞动不动");
+    r7Watch(true);
+}
+
+void Sites::r7Apply(int combo) {
+    int pistons = combo / 2;
+    if (pistons != mR7.combo / 2) {
+        for (auto const& h : data::kR7Heads) { // a head left out would stay behind as a loose block
+            if (mW.block({h.x, data::kR7F, h.z}) == ARM) mW.run(std::format("setblock {} {} {} air", h.x, data::kR7F, h.z));
+        }
+        runQuiet(data::kR7Pistons[pistons]);
+    }
+    runQuiet(data::kR7ObsOff);
+    runQuiet(data::kR7Obs[combo % 2]);
+    mR7.combo = combo;
+}
+
+void Sites::r7Watch(bool search) {
+    R7::Watch w;
+    w.until  = now() + R7_WATCH;
+    w.search = search;
+    for (int i = 0; i < 4; ++i) w.prev[i] = mW.block({data::kR7Heads[i].x, data::kR7F, data::kR7Heads[i].z}) == ARM;
+    mR7.watch = w;
+}
+
+void Sites::r7Sample() {
+    auto& w = *mR7.watch;
+    for (int i = 0; i < 4; ++i) {
+        bool arm = mW.block({data::kR7Heads[i].x, data::kR7F, data::kR7Heads[i].z}) == ARM;
+        if (arm && !w.prev[i]) ++w.seen[i];
+        w.prev[i] = arm;
+    }
+    if (now() >= w.until) r7Verdict();
+}
+
+void Sites::r7Verdict() {
+    auto w = *mR7.watch;
+    mR7.watch.reset();
+    std::vector<std::string> still;
+    int                      total = 0;
+    for (int i = 0; i < 4; ++i) {
+        total += w.seen[i];
+        if (w.seen[i] < 2) still.emplace_back(data::kR7Sides[i]);
+    }
+    double perSec = round1(total / 4.0 / (static_cast<double>(R7_WATCH) / 20));
+    auto   record = [&](std::string const& result) {
+        mW.append(
+            "tests",
+            {{"kind", "r7_clock"},
+             {"result", result},
+             {"pistonFlip", mR7.combo / 2 == 1},
+             {"obsFlip", mR7.combo % 2 == 1},
+             {"perSec", perSec},
+             {"seen", nlohmann::json::array({w.seen[0], w.seen[1], w.seen[2], w.seen[3]})},
+             {"day", mW.today()},
+             {"at", mW.clock()}}
+        );
+    };
+    if (still.empty()) {
+        say(std::format("四个活塞都在动，一秒伸 {} 次", perSec));
+        if (w.search && mR7.combo) {
+            say(mR7.combo == 1 ? "侦测器反过来才动" : mR7.combo == 2 ? "活塞反过来才动" : "活塞和侦测器都反过来才动");
+        }
+        if (perSec < 2) say("伸得比半秒一下慢");
+        if (w.search) say("可以 r7_fire 了");
+        return record("moving");
+    }
+    if (still.size() < 4) {
+        say(std::format("{}的活塞没动，输 r7_kick", join(still, "、")));
+        return record("partly");
+    }
+    if (w.search && mR7.combo < 3) {
+        r7Apply(mR7.combo + 1);
+        say(std::format("活塞没动，换第 {} 种朝向再看", mR7.combo + 1));
+        return r7Watch(true);
+    }
+    if (w.search) {
+        r7Apply(0);
+        say("四种朝向都没读到活塞在动，换回第一种了，进去看看");
+        return record("none");
+    }
+    say("活塞没动，输 r7_kick");
+}
+
+int Sites::r7Tridents() const {
+    Vec3 c{data::kR7X + 1.0, data::kR7F + 0.5, data::kR7Z + 1.0};
+    return static_cast<int>(mW.entities(TRIDENT, c, 3.0).size());
+}
+
+ContainerSum Sites::r7Boxes(bool* trident) const {
+    std::vector<BlockPos> locs{
+        {data::kR7Chest.x, data::kR7Chest.y, data::kR7Chest.z}
+    };
+    for (auto const& h : data::kR7Hoppers) locs.push_back({h.x, h.y, h.z});
+    std::vector<ContainerRow> rows;
+    for (auto const& l : locs) {
+        if (auto r = mW.container(l)) {
+            if (trident && r->sig.find("minecraft:trident") != std::string::npos) *trident = true;
+            rows.push_back({l, *r});
+        }
+    }
+    return sumContainers(rows);
+}
+
+void Sites::r7Fire(std::optional<Vec3> src) {
+    if (!near(where(src), "r7")) return say("人不在 R7 旁边，先输 go_r7");
+    if (mR7.firing) return say("正在射，等一下");
+    auto const& d    = data::kR7Disp;
+    auto        disp = mW.container({d.x, d.y, d.z});
+    if (!disp) return say("读不到发射器，先 r7_build");
+    if (disp->sig.find("minecraft:trident") == std::string::npos) {
+        // keep: never overwrites what is in slot 0 (an enchanted trident put in by hand stays)
+        if (!cmd(std::format("replaceitem block {} {} {} slot.container 0 keep trident 1", d.x, d.y, d.z))) return;
+        say("发射器里放了一把普通三叉戟");
+    } else {
+        say("用发射器里那把三叉戟");
+    }
+    auto const& r = data::kR7Red;
+    if (!cmd(std::format("setblock {} {} {} redstone_block", r.x, r.y, r.z))) return;
+    mR7.firing = true;
+    after(4, [this, gen = mR7.gen] {
+        if (gen != mR7.gen) return;
+        mW.run(std::format("setblock {} {} {} air", data::kR7Red.x, data::kR7Red.y, data::kR7Red.z));
+    });
+    after(60, [this, gen = mR7.gen] {
+        if (gen != mR7.gen) return;
+        mR7.firing = false;
+        r7FireReport();
+    });
+}
+
+void Sites::r7FireReport() {
+    int n = r7Tridents();
+    if (n == 1) return say("三叉戟落到井里了，可以 r7_drop 了");
+    if (n > 1) return say(std::format("井里有 {} 把三叉戟", n));
+    auto const& d    = data::kR7Disp;
+    auto        disp = mW.container({d.x, d.y, d.z});
+    if (disp && disp->sig.find("minecraft:trident") != std::string::npos) return say("发射器没射出去，看看它朝哪");
+    bool inBox = false;
+    r7Boxes(&inBox);
+    if (inBox) return say("三叉戟被漏斗吸走了");
+    say("井里没看到三叉戟，进去看看");
+}
+
+void Sites::r7Drop(std::optional<Vec3> src) {
+    if (!near(where(src), "r7")) return say("人不在 R7 旁边，先输 go_r7");
+    if (mR7.golem) return say(mR7.golem->dead ? "上一只的铁还在数，等一下" : "上一只还没死");
+    // Off the centre line on purpose: a whole number would be centred on the block and the golem would stick in the wall.
+    Vec3 at{data::kR7X + 0.95, static_cast<double>(data::kR7F + 1), data::kR7Z + 0.95};
+    auto base = r7Boxes(nullptr);
+    if (!mW.run(std::format("summon iron_golem {:.2f} {} {:.2f}", at.x, data::kR7F + 1, at.z))) return say("召唤失败");
+    for (auto const& e : mW.entities(GOLEM, at, 2.5)) {
+        if (mTags.contains(e.id)) continue;
+        mTags[e.id] = {"R7", now(), std::nullopt};
+        R7::Golem g;
+        g.id      = e.id;
+        g.t0      = now();
+        g.base    = base;
+        g.wet     = mR7.wet;
+        mR7.golem = g;
+        break;
+    }
+    if (!mR7.golem) return say("召唤了，但没找到那只，计不了时");
+    say(mR7.wet ? "丢进去了，泡水的，死了报秒数" : "丢进去了，干的，死了报秒数");
+}
+
+// The hoppers get three seconds to carry the drops down before the chest is read.
+void Sites::r7Died(double took, std::string const& cause) {
+    mR7.golem->dead = true;
+    after(60, [this, gen = mR7.gen, took, cause] {
+        if (gen != mR7.gen || !mR7.golem) return;
+        auto g = *mR7.golem;
+        mR7.golem.reset();
+        bool trident = false;
+        auto s       = r7Boxes(&trident);
+        int  iron    = s.iron - g.base.iron;
+        int  poppy   = s.poppy - g.base.poppy;
+        say(std::format("R7 {}：{} 秒死，铁锭 {}{}", g.wet ? "泡水" : "干的", took, iron, cause == "projectile" ? "" : "，死因 " + cause));
+        if (trident) say("三叉戟进了漏斗或箱子");
+        mW.append(
+            "tests",
+            {{"kind", "r7"},
+             {"wet", g.wet},
+             {"seconds", took},
+             {"cause", cause},
+             {"iron", iron},
+             {"poppy", poppy},
+             {"tridents", r7Tridents()},
+             {"pistonFlip", mR7.combo / 2 == 1},
+             {"obsFlip", mR7.combo % 2 == 1},
+             {"day", mW.today()},
+             {"at", mW.clock()}}
+        );
+    });
+}
+
+void Sites::r7Check(std::optional<Vec3> src) {
+    if (!near(where(src), "r7")) return say("人不在 R7 旁边，先输 go_r7");
+    bool inBox = false;
+    r7Boxes(&inBox);
+    auto const& d      = data::kR7Disp;
+    auto        disp   = mW.container({d.x, d.y, d.z});
+    bool        inDisp = disp && disp->sig.find("minecraft:trident") != std::string::npos;
+    say(std::format(
+        "井里三叉戟 {} 把，{}{}{}",
+        r7Tridents(),
+        mR7.wet ? "泡水" : "干的",
+        inDisp ? "，发射器里还有" : "",
+        inBox ? "，漏斗或箱子里有" : ""
+    ));
+    if (mR7.golem && !mR7.golem->dead) say(std::format("这只丢进去 {} 秒了", ticksToSec(now() - mR7.golem->t0)));
+    if (!mR7.watch) r7Watch(false);
 }
 
 // ---------- events ----------
@@ -1040,7 +1276,7 @@ void Sites::onGolemDie(std::int64_t id, std::string const& cause) {
         }
     } else if (g.where.starts_with("R1")) {
         int k = g.where.back() - 'A';
-        if (k >= 0 && k < 5) {
+        if (k >= 0 && k < kPits) {
             ++mR1Died[k];
             mR1Kt[k].push_back(took);
         }
@@ -1050,6 +1286,8 @@ void Sites::onGolemDie(std::int64_t id, std::string const& cause) {
             ++mSeg->died;
             mSeg->killT.push_back(took);
         }
+    } else if (g.where == "R7") {
+        if (mR7.golem && mR7.golem->id == id && !mR7.golem->dead) r7Died(took, cause);
     } else if (g.where.starts_with("R3 ")) {
         (g.where.ends_with("3×3") ? mR3Res3 : mR3Res4).push_back(took);
         if (mR3Res3.size() + mR3Res4.size() >= 6) r3Report(false);
@@ -1080,9 +1318,14 @@ void Sites::second() {
     if ((mC.on && mC.origin && !mC.tEnd) || mSeg || mAuto) board(false);
     if (!mR3Reported && now() - mR3T0 > 90 * 20) r3Report(true);
     t8Second();
+    if (mR7.golem && !mR7.golem->dead && !mR7.golem->warned && now() - mR7.golem->t0 > R7_SLOW) {
+        mR7.golem->warned = true;
+        say("两分钟还没死，输 r7_check 看看");
+    }
 }
 
 void Sites::onTick() {
+    if (mR7.watch) r7Sample();
     auto t = now();
     while (!mTimers.empty() && mTimers.begin()->first <= t) {
         auto fn = std::move(mTimers.begin()->second);
@@ -1118,6 +1361,7 @@ void Sites::command(std::string const& m, std::optional<Vec3> src) {
         say("对照：go_r1 r1_build r1_drop r1_check r1_clear / go_r2 r2_build r2_water r2_clear / go_r3 r3_build r3_drop r3_status r3_clear / back");
         say("测试村：go_t go_t_top / t_build / t_v30 t_v20 t_v10 / t_work / t_auto_a t_auto_b t_auto_c t_auto_stop / t_show t_maps t_forget");
         say("测试村手动：t_start t_stop / t_real t_instant / t_wet t_p19 t_p17 t_p15 t_p13 t_p11 t_p9 t_p7 t_p5 / t_lava t_fire / t_clear");
+        say("三叉戟：go_r7 r7_build r7_fire r7_wet r7_dry r7_drop r7_check r7_kick r7_clear");
         say("天气：sun / weather_on");
     } else if (m == "sun") {
         mW.run("weather clear");
@@ -1155,7 +1399,7 @@ void Sites::command(std::string const& m, std::optional<Vec3> src) {
         guarded("r1", [&] {
             r1Reset();
             runQuiet(data::kR1Build);
-            say("R1 搭好了，输 r1_drop 往五个坑里丢铁傀儡");
+            say("R1 搭好了，输 r1_drop 往六个坑里丢铁傀儡");
         });
     } else if (m == "r1_drop") {
         r1Drop(src);
@@ -1223,6 +1467,45 @@ void Sites::command(std::string const& m, std::optional<Vec3> src) {
         if (!mT8) return say("T8 没在跑");
         mT8.reset();
         say("T8 停了");
+    } else if (m == "r7_build") {
+        guarded("r7", [&] { r7Build(); });
+    } else if (m == "r7_clear") {
+        guarded("r7", [&] {
+            mR7 = R7{mR7.gen + 1};
+            std::erase_if(mTags, [](auto const& kv) { return kv.second.where == "R7"; });
+            runQuiet(data::kR7Clear);
+            say("R7 拆掉了");
+        });
+    } else if (m == "r7_kick") {
+        guarded("r7", [&] {
+            runQuiet(data::kR7ObsOff);
+            runQuiet(data::kR7Obs[mR7.combo % 2]);
+            say("侦测器重放了，看活塞动不动");
+            r7Watch(false);
+        });
+    } else if (m == "r7_wet" || m == "r7_dry") {
+        guarded("r7", [&] {
+            bool on = m == "r7_wet";
+            runQuiet(on ? std::span<std::string_view const>(data::kR7Wet) : std::span<std::string_view const>(data::kR7Dry));
+            mR7.wet = on;
+            say(on ? "井底放水了" : "井底的水放掉了");
+            if (on) return;
+            after(10, [this, gen = mR7.gen] {
+                if (gen != mR7.gen) return;
+                int left = 0;
+                for (auto const& h : data::kR7Heads) {
+                    auto b = mW.block({h.x, data::kR7F, h.z});
+                    left += (b == "minecraft:water" || b == "minecraft:flowing_water") ? 1 : 0;
+                }
+                if (left) say(std::format("还有 {} 格水没放掉，再输 r7_dry", left));
+            });
+        });
+    } else if (m == "r7_fire") {
+        r7Fire(src);
+    } else if (m == "r7_drop") {
+        r7Drop(src);
+    } else if (m == "r7_check") {
+        r7Check(src);
     } else if (m == "t_build") {
         guarded("t", [&] {
             runQuiet(data::kTBuild);
