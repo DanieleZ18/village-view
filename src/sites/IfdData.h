@@ -18,6 +18,7 @@ struct Zone { int x, y, z, dx, dy, dz; };   // 西北下角和长度，人在 [x
 struct Go { double at[3]; double look[3]; };
 struct Pit { char key; int x; int chestY; };
 struct Pos { int x, y, z; };
+struct Spot { int kind, x, z; };   // T9：第几种方块，摆在 (x, z)
 
 inline constexpr Pod kPods[] = {{3000, -168, -169}, {3000, -152, -151}, {2998, -168, -169}, {2998, -152, -151}, {3002, -168, -169}, {3002, -152, -151}, {2996, -168, -169}, {2996, -152, -151}, {3004, -168, -169}, {3004, -152, -151}, {2994, -168, -169}, {2994, -152, -151}, {3006, -168, -169}, {3006, -152, -151}, {2992, -168, -169}, {2992, -152, -151}, {3008, -168, -169}, {3008, -152, -151}, {2990, -168, -169}, {2990, -152, -151}, {3010, -168, -169}, {3010, -152, -151}, {2988, -168, -169}, {2988, -152, -151}, {3012, -168, -169}, {3012, -152, -151}, {2986, -168, -169}, {2986, -152, -151}, {3014, -168, -169}, {3014, -152, -151}};
 inline constexpr Cell kBeds[] = {{3000, -160}, {2997, -164}, {2998, -164}, {2999, -164}, {3000, -164}, {3001, -164}, {3002, -164}, {2997, -162}, {2998, -162}, {2999, -162}, {3000, -162}, {3001, -162}, {3002, -162}, {2997, -160}, {2998, -160}, {2999, -160}, {3001, -160}, {3002, -160}, {2997, -158}, {2998, -158}, {2999, -158}, {3000, -158}, {3001, -158}, {3002, -158}, {2997, -156}, {2998, -156}, {2999, -156}, {3000, -156}, {3001, -156}, {3002, -156}};   // 床头；第一张是中心床
@@ -760,6 +761,37 @@ inline constexpr std::string_view kR7Clear[] = {
     R"c(kill @e[type=iron_golem,x=2994,y=279,z=309,dx=13,dy=12,dz=18])c",
     R"c(kill @e[type=item,x=2994,y=279,z=309,dx=13,dy=12,dz=18])c",
     R"c(fill 2994 279 309 3007 291 327 air)c",
+};
+
+inline constexpr std::string_view kT9Names[] = {"荧石", "下半砖", "活板门", "火把", "按钮", "地毯", "玻璃", "空白"};
+inline constexpr int kT9Blank = 7;   // 空白对照：什么都不放
+inline constexpr Spot kT9Spots[] = {{0, 2994, -166}, {0, 3003, -160}, {0, 2997, -154}, {1, 3006, -166}, {1, 2997, -160}, {1, 3003, -154}, {2, 2994, -154}, {2, 3000, -163}, {2, 3006, -163}, {3, 3006, -154}, {3, 3000, -157}, {3, 2994, -163}, {4, 3000, -166}, {4, 3003, -157}, {4, 2994, -157}, {5, 3000, -154}, {5, 2997, -163}, {5, 3006, -157}, {6, 2994, -160}, {6, 3003, -163}, {6, 2997, -166}, {7, 3006, -160}, {7, 2997, -157}, {7, 3003, -166}};
+inline constexpr std::string_view kT9Build[] = {
+    R"c(fill 2991 287 -169 3009 288 -151 air)c",
+    R"c(fill 2991 286 -169 3009 286 -151 air)c",
+    R"c(fill 2991 286 -169 3009 286 -151 stone_bricks)c",
+    R"c(fill 2999 286 -161 3001 286 -159 air)c",
+    R"c(setblock 2994 287 -166 glowstone)c",
+    R"c(setblock 3003 287 -160 glowstone)c",
+    R"c(setblock 2997 287 -154 glowstone)c",
+    R"c(setblock 3006 287 -166 polished_andesite_slab ["minecraft:vertical_half"="bottom"])c",
+    R"c(setblock 2997 287 -160 polished_andesite_slab ["minecraft:vertical_half"="bottom"])c",
+    R"c(setblock 3003 287 -154 polished_andesite_slab ["minecraft:vertical_half"="bottom"])c",
+    R"c(setblock 2994 287 -154 trapdoor ["direction"=0,"open_bit"=false,"upside_down_bit"=false])c",
+    R"c(setblock 3000 287 -163 trapdoor ["direction"=0,"open_bit"=false,"upside_down_bit"=false])c",
+    R"c(setblock 3006 287 -163 trapdoor ["direction"=0,"open_bit"=false,"upside_down_bit"=false])c",
+    R"c(setblock 3006 287 -154 torch ["torch_facing_direction"="top"])c",
+    R"c(setblock 3000 287 -157 torch ["torch_facing_direction"="top"])c",
+    R"c(setblock 2994 287 -163 torch ["torch_facing_direction"="top"])c",
+    R"c(setblock 3000 287 -166 stone_button ["facing_direction"=1,"button_pressed_bit"=false])c",
+    R"c(setblock 3003 287 -157 stone_button ["facing_direction"=1,"button_pressed_bit"=false])c",
+    R"c(setblock 2994 287 -157 stone_button ["facing_direction"=1,"button_pressed_bit"=false])c",
+    R"c(setblock 3000 287 -154 white_carpet)c",
+    R"c(setblock 2997 287 -163 white_carpet)c",
+    R"c(setblock 3006 287 -157 white_carpet)c",
+    R"c(setblock 2994 287 -160 glass)c",
+    R"c(setblock 3003 287 -163 glass)c",
+    R"c(setblock 2997 287 -166 glass)c",
 };
 
 } // namespace vv::ifd::data

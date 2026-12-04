@@ -138,7 +138,7 @@ std::vector<std::string> const& Sites::names() {
             "t_wet",     "t_lava",    "t_fire",     "t_auto_a",    "t_auto_b",   "t_auto_c",   "t_auto_stop",
             "t_maps",    "t_forget",  "go_r4",      "r4_build",    "r4_clear",   "go_t8",      "t8_build",
             "t8_start",  "t8_stop",   "t8_clear",   "go_r7",       "r7_build",   "r7_fire",    "r7_wet",
-            "r7_dry",    "r7_drop",   "r7_check",   "r7_kick",     "r7_clear",
+            "r7_dry",    "r7_drop",   "r7_check",   "r7_kick",     "r7_clear",   "t_blocks",
         };
         for (int s : data::kSizes) v.push_back(std::format("t_p{}", s));
         return v;
@@ -543,6 +543,7 @@ Segment Sites::newSeg(std::string label) {
     s.real  = !mInstant;
     s.size  = 2 * mPlat + 1;
     s.wet   = mWet;
+    s.blocks = mBlocks;
     return s;
 }
 
@@ -578,14 +579,32 @@ void Sites::tStop(bool silent) {
     rec["n"]   = mSeg->n;
     mW.append("tests", rec);
     mSeg.reset();
+    if (r.blocks) {
+        // T9: every T9 segment so far added up, one row per stop (the last row has them all).
+        int  segs = 0;
+        auto st   = blockReport(&segs);
+        auto t9   = toJson(st);
+        t9["kind"]     = "t9";
+        t9["segments"] = segs;
+        t9["day"]      = mW.today();
+        t9["at"]       = mW.clock();
+        mW.append("tests", t9);
+    }
     if (!silent) say(tLineShort(r));
 }
 
 void Sites::tStart(std::optional<Vec3> src) {
     if (!near(where(src), "t")) return say("人不在测试村旁边，先输 go_t");
+    if (mBlocks && !mInstant) return say("这段要一刷出来就清掉，先输 t_instant");
     if (mSeg) tStop(false);
-    mSeg = newSeg(tLabel());
-    say(std::format("开始计时：{} 个村民，{}，{}", tVillagers(), platShort(mSeg->size, mSeg->wet), mInstant ? "刷出来就清掉" : mKill == "fire" ? "营火" : "岩浆"));
+    if (mBlocks) {
+        loadResults(); // T9 adds up with the T9 segments already stored
+        mSeg = newSeg("T9｜" + tLabel());
+        say(std::format("开始计时：{} 个村民，摆了方块，刷出来就清掉", tVillagers()));
+    } else {
+        mSeg = newSeg(tLabel());
+        say(std::format("开始计时：{} 个村民，{}，{}", tVillagers(), platShort(mSeg->size, mSeg->wet), mInstant ? "刷出来就清掉" : mKill == "fire" ? "营火" : "岩浆"));
+    }
     board(true);
 }
 
@@ -598,6 +617,11 @@ void Sites::tShow() {
     say(std::format("测试村结果一共 {} 段：", rows.size()));
     for (std::size_t i = 0; i < rows.size(); ++i) say(std::format("{}. {}", i + 1, rows[i]));
     say(centerVerdict(mResults, TX, TZ));
+    int  segs = 0;
+    auto st   = blockReport(&segs);
+    if (segs) {
+        for (auto const& line : blockLines(st, segs)) say(line);
+    }
 }
 
 // Every golem in the test village goes (no drops); the cap starts empty.
@@ -633,6 +657,7 @@ void Sites::tReset() {
     mFilling  = false;
     mNotified = false;
     mSeen     = false;
+    mBlocks   = false;
     mT8.reset();
     ++mFillGen; // villagers still waiting to be placed are dropped
     clearGolems();
@@ -641,6 +666,44 @@ void Sites::tReset() {
 // Gold map: only the platform's stone bricks turn into gold.
 void Sites::markGold(int x, int y, int z) {
     if (mW.block({x, y, z}) == "minecraft:stone_bricks") mW.run(std::format("setblock {} {} {} gold_block", x, y, z));
+}
+
+// ---------- T9: which blocks also stop the 8 cells around them (12-04) ----------
+// The dry 19x19 platform with 6 kinds of block plus glass and a blank, 3 spots each (the layout is in mkpack.py).
+// Golems are counted by column, whatever the height: one standing on top of glowstone counts for the glowstone's own cell.
+
+void Sites::tBlocks() {
+    if (mSeg) tStop(false);
+    runQuiet(data::kT9Build);
+    mPlat   = 9;
+    mWet    = false;
+    mBlocks = true;
+    say(mInstant ? "方块摆好了，输 t_start" : "方块摆好了，先输 t_instant，再 t_start");
+}
+
+void Sites::blocksGone() {
+    if (mSeg && mSeg->blocks) {
+        mSeg->note = (mSeg->note.empty() ? "" : mSeg->note + "；") + "方块拆了";
+        tStop(false);
+    }
+    mBlocks = false;
+}
+
+BlockStats Sites::blockReport(int* segments) const {
+    std::map<std::pair<int, int>, int> cols;
+    int                                n = 0;
+    auto add = [&](std::map<std::pair<int, int>, int> const& c) {
+        for (auto const& [k, v] : c) cols[k] += v;
+        ++n;
+    };
+    for (auto const& r : mResults) {
+        if (r.blocks) add(r.cols);
+    }
+    if (mSeg && mSeg->blocks) add(mSeg->cols);
+    if (segments) *segments = n;
+    std::vector<BlockSpot> spots;
+    for (auto const& b : data::kT9Spots) spots.push_back({b.kind, b.x - TX, b.z - TZ});
+    return blockStats(cols, spots, data::kT9Names, data::kT9Blank);
 }
 
 // ---------- auto runs ----------
@@ -656,6 +719,7 @@ bool Sites::atStand(std::optional<Vec3> l) const {
 
 bool Sites::applyCfg(Cfg const& cfg) {
     clearGolems();
+    mBlocks = false;
     if (cfg.vill) {
         int have = tVillagers();
         if (have < cfg.vill) {
@@ -832,7 +896,9 @@ void Sites::tMaps(std::optional<Vec3> src) {
         Result      r     = last[order[k]];
         std::size_t total = order.size();
         after(40 + k * 160, [this, r, k, total] {
-            runAll(r.wet ? std::span<std::string_view const>(data::kWet) : platFor(r.size));
+            runAll(r.blocks ? std::span<std::string_view const>(data::kT9Build)
+                   : r.wet  ? std::span<std::string_view const>(data::kWet)
+                            : platFor(r.size));
             std::set<std::pair<int, int>> uniq(r.cells.begin(), r.cells.end());
             for (auto const& [dx, dz] : r.cells) markGold(TX + dx, P, TZ + dz);
             say(std::format("金块图 {}/{}：{}，刷出 {} 只，金块 {} 格", k + 1, total, tHead(r.label, r.size, r.wet), r.spawned, uniq.size()));
@@ -842,6 +908,7 @@ void Sites::tMaps(std::optional<Vec3> src) {
         runAll(data::kWet);
         mWet     = true;
         mPlat    = 9;
+        mBlocks  = false;
         mInstant = was;
         mBusy    = false;
         say("金块图放完了，平台铺回去了");
@@ -1138,6 +1205,7 @@ void Sites::onGolemSpawn(std::int64_t id, Vec3 const& l) {
             int fy = static_cast<int>(std::floor(l.y + 0.01));
             int r  = std::max(std::abs(bx - TX), std::abs(bz - TZ));
             ++s.rings[r];
+            if (s.blocks) ++s.cols[{bx - TX, bz - TZ}];
             switch (spotKind(l.x, l.z)) {
             case 0:
                 ++s.frac.mid;
@@ -1150,10 +1218,14 @@ void Sites::onGolemSpawn(std::int64_t id, Vec3 const& l) {
                 break;
             }
             if (fy == P + 1 && r <= mPlat) {
-                if (s.cells.size() < 120) s.cells.emplace_back(bx - TX, bz - TZ);
+                if (s.cells.size() < (s.blocks ? 2000u : 120u)) s.cells.emplace_back(bx - TX, bz - TZ); // T9 keeps the whole gold map
                 markGold(bx, P, bz);
             } else {
                 ++s.outside;
+            }
+            if (s.blocks && !mBlocksTold && blockReport(nullptr).enough) {
+                mBlocksTold = true;
+                say("T9 样本够了，可以 t_stop 了");
             }
         } else if (!mSeg && !mNotified && !mAuto) {
             mNotified = true;
@@ -1344,7 +1416,7 @@ void Sites::onTick() {
 void Sites::command(std::string const& m, std::optional<Vec3> src) {
     static std::set<std::string> const autoBlock = [] {
         std::set<std::string> s{"t_v10", "t_v20", "t_v30", "t_work", "t_start", "t_stop", "t_instant", "t_real", "t_maps", "t_forget",
-                                "t_wet", "t_lava", "t_fire"};
+                                "t_wet", "t_lava", "t_fire", "t_blocks"};
         for (int size : data::kSizes) s.insert(std::format("t_p{}", size));
         return s;
     }();
@@ -1360,7 +1432,7 @@ void Sites::command(std::string const& m, std::optional<Vec3> src) {
         say("计数：count_start / count_show / count_stop / count_rescan");
         say("对照：go_r1 r1_build r1_drop r1_check r1_clear / go_r2 r2_build r2_water r2_clear / go_r3 r3_build r3_drop r3_status r3_clear / back");
         say("测试村：go_t go_t_top / t_build / t_v30 t_v20 t_v10 / t_work / t_auto_a t_auto_b t_auto_c t_auto_stop / t_show t_maps t_forget");
-        say("测试村手动：t_start t_stop / t_real t_instant / t_wet t_p19 t_p17 t_p15 t_p13 t_p11 t_p9 t_p7 t_p5 / t_lava t_fire / t_clear");
+        say("测试村手动：t_start t_stop / t_real t_instant / t_wet t_p19 t_p17 t_p15 t_p13 t_p11 t_p9 t_p7 t_p5 / t_blocks / t_lava t_fire / t_clear");
         say("三叉戟：go_r7 r7_build r7_fire r7_wet r7_dry r7_drop r7_check r7_kick r7_clear");
         say("天气：sun / weather_on");
     } else if (m == "sun") {
@@ -1520,6 +1592,7 @@ void Sites::command(std::string const& m, std::optional<Vec3> src) {
         });
     } else if (m == "t_wet") {
         guarded("t", [&] {
+            blocksGone();
             runQuiet(data::kWet);
             mPlat = 9;
             mWet  = true;
@@ -1528,6 +1601,7 @@ void Sites::command(std::string const& m, std::optional<Vec3> src) {
     } else if (m.starts_with("t_p")) {
         int size = std::atoi(m.c_str() + 3);
         guarded("t", [&] {
+            blocksGone();
             int i = sizeIndex(size);
             runQuiet(data::kPlat[i]);
             mPlat           = data::kRadius[i];
@@ -1536,6 +1610,8 @@ void Sites::command(std::string const& m, std::optional<Vec3> src) {
                                                      : std::format("平台只留中间 {}×{}，水清掉了", size, size);
             say(what + "，测之前先输 t_instant");
         });
+    } else if (m == "t_blocks") {
+        guarded("t", [&] { tBlocks(); });
     } else if (m == "t_fire") {
         guarded("t", [&] {
             runQuiet(data::kKillFire);
@@ -1571,7 +1647,8 @@ void Sites::command(std::string const& m, std::optional<Vec3> src) {
         tMaps(src);
     } else if (m == "t_forget") {
         mResults.clear();
-        mLoaded = true;
+        mLoaded     = true;
+        mBlocksTold = false;
         saveResults();
         say("测试村存的结果清空了");
     } else {

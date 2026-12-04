@@ -606,7 +606,7 @@ TEST_CASE("ifd sites: go remembers where you came from; unknown names are report
     s.command("t_nope", w.pl);
     CHECK(w.seen("不认识的指令：t_nope"));
     CHECK(std::find(Sites::names().begin(), Sites::names().end(), "t_p5") != Sites::names().end());
-    CHECK_EQ(Sites::names().size(), 69u);
+    CHECK_EQ(Sites::names().size(), 70u);
 }
 
 TEST_CASE("ifd sites: R4 builds the villager safety stand; building again replaces the test villagers") {
@@ -911,4 +911,202 @@ TEST_CASE("ifd stats: the short chat line keeps the segment marker, the numbers 
     r = {};
     r.label = "村民 30｜平台 19×19 带水（你那座）｜水推进岩浆";
     CHECK_EQ(vv::ifd::tLineShort(r), std::string("30 个村民：0 秒 0 只"));
+}
+
+// ---------- T9: which blocks also stop the 8 cells around them (12-04) ----------
+
+namespace {
+
+std::vector<vv::ifd::BlockSpot> t9Spots() {
+    std::vector<vv::ifd::BlockSpot> out;
+    for (auto const& b : d::kT9Spots) out.push_back({b.kind, b.x - TX, b.z - TZ});
+    return out;
+}
+
+vv::ifd::BlockStats t9Stats(std::map<std::pair<int, int>, int> const& cols) {
+    auto spots = t9Spots();
+    return vv::ifd::blockStats(cols, spots, d::kT9Names, d::kT9Blank);
+}
+
+} // namespace
+
+TEST_CASE("ifd data: T9 lays six blocks, glass and a blank, 3 spots each, whose 3x3s keep clear of each other and of the hole") {
+    FakeWorld w;
+    for (auto c : d::kTBuild) w.run(std::string(c));
+    for (auto c : d::kT9Build) w.run(std::string(c));
+    char const* want[] = {"minecraft:glowstone", "minecraft:polished_andesite_slab", "minecraft:trapdoor", "minecraft:torch",
+                          "minecraft:stone_button", "minecraft:white_carpet", "minecraft:glass", "minecraft:air"};
+    static_assert(std::size(want) == std::size(d::kT9Names));
+    int                                per[std::size(want)]{};
+    std::map<std::pair<int, int>, int> owner; // cell of a 3x3 -> its spot
+    for (int i = 0; i < static_cast<int>(std::size(d::kT9Spots)); ++i) {
+        auto const& b = d::kT9Spots[i];
+        ++per[b.kind];
+        CHECK_EQ(w.getB(b.x, P + 1, b.z), std::string(want[b.kind]));
+        for (int a = -1; a <= 1; ++a) {
+            for (int c = -1; c <= 1; ++c) {
+                int x = b.x + a, z = b.z + c, ring = std::max(std::abs(x - TX), std::abs(z - TZ));
+                CHECK(!owner.contains({x, z})); // no cell around two spots
+                owner[{x, z}] = i;
+                CHECK(ring >= 2 && ring <= 8);   // in the 17x17, off the hole
+                CHECK_EQ(w.getB(x, P, z), std::string("minecraft:stone_bricks"));
+                if (a || c) CHECK_EQ(w.getB(x, P + 1, z), std::string("minecraft:air")); // the 8 around: bare platform
+                CHECK_EQ(w.getB(x, P + 2, z), std::string("minecraft:air"));
+            }
+        }
+    }
+    for (int n : per) CHECK_EQ(n, 3);
+    // Open ground: the outer ring of the 17x17 and the three blank spots.
+    auto st = t9Stats({});
+    CHECK_EQ(st.openCells, 64 + 27);
+    // Laying the clean dry platform takes every block away.
+    for (auto c : d::kPlat[0]) w.run(std::string(c));
+    for (auto const& b : d::kT9Spots) CHECK_EQ(w.getB(b.x, P + 1, b.z), std::string("minecraft:air"));
+    CHECK(w.unknown.empty());
+}
+
+TEST_CASE("ifd stats: T9 counts each kind's own cells and the 8 around, against the open ground's golems per cell") {
+    std::map<std::pair<int, int>, int> cols;
+    auto                               spots = t9Spots();
+    // Two golems on every open cell (91 cells), none next to any real block.
+    for (int dx = -8; dx <= 8; ++dx) {
+        for (int dz = -8; dz <= 8; ++dz) {
+            if (std::max(std::abs(dx), std::abs(dz)) <= 1) continue;
+            bool open = std::all_of(spots.begin(), spots.end(), [&](auto const& b) {
+                return b.kind == d::kT9Blank || std::max(std::abs(dx - b.dx), std::abs(dz - b.dz)) >= 2;
+            });
+            if (open) cols[{dx, dz}] = 2;
+        }
+    }
+    // The torch (kind 3): one on its own cell at (6, 6), and 5 west of the one at (0, 3).
+    cols[{6, 6}] += 1;
+    cols[{-1, 3}] += 5;
+    // Outside the count: the hole and beyond the 17x17.
+    cols[{0, 0}] += 7;
+    cols[{9, 0}] += 4;
+    auto st = t9Stats(cols);
+    CHECK_EQ(st.openCells, 91);
+    CHECK_EQ(st.openGolems, 182);
+    CHECK_EQ(st.total, 182 + 6);
+    CHECK(std::abs(st.perCell - 2.0) < 1e-9);
+    CHECK_EQ(st.rows.size(), 8u);
+    auto const& torch = st.rows[3];
+    CHECK_EQ(torch.name, std::string("火把"));
+    CHECK_EQ(torch.spots, 3);
+    CHECK_EQ(torch.self, 1);
+    CHECK_EQ(torch.near, 5);
+    CHECK_EQ(torch.grid[3], 5); // west of the spot, middle row
+    CHECK(std::abs(torch.selfExp - 6.0) < 1e-9 && std::abs(torch.nearExp - 48.0) < 1e-9);
+    CHECK_EQ(st.rows[0].self + st.rows[0].near, 0); // glowstone: nothing there
+    CHECK_EQ(st.rows[d::kT9Blank].self, 6);         // the blank's own cells are open ground
+    CHECK_EQ(st.rows[d::kT9Blank].near, 48);
+    CHECK(st.enough); // 2 per cell x 3 spots = 6 expected on each kind's own cells, 5 needed
+    auto lines = vv::ifd::blockLines(st, 1);
+    CHECK_EQ(lines.size(), 11u);
+    CHECK_EQ(lines[0], std::string("T9 方块：一共 188 只，每种是 3 处加起来"));
+    CHECK_EQ(lines[4], std::string("火把：自己那格 1 只，周围 8 格 5 只，平均该有 6 和 48"));
+    CHECK_EQ(lines[9], std::string("空地 91 格刷了 182 只，每格 2 只"));
+    CHECK_EQ(lines[10], std::string("样本够了"));
+    auto j = vv::ifd::toJson(st);
+    CHECK(j["rows"][3]["near"] == 5 && j["rows"][3]["grid"][3] == 5 && j["openCells"] == 91 && j["enough"] == true);
+
+    // Too few: 45 golems on open ground of 91 cells, 90 in all. 5 x 91 / 3 = 151.7 -> 152 needed on open ground, 107 short,
+    // at 2 golems in all for each one on open ground: about 214 more.
+    std::map<std::pair<int, int>, int> few;
+    few[{8, 8}]   = 45;
+    few[{-6, -5}] = 45; // next to the glowstone at (-6, -6)
+    st            = t9Stats(few);
+    CHECK_EQ(st.total, 90);
+    CHECK(!st.enough);
+    CHECK_EQ(st.more, 214);
+    CHECK_EQ(st.rows[0].near, 45);
+    CHECK_EQ(vv::ifd::blockLines(st, 2).front(), std::string("T9 方块：2 段一共 90 只，每种是 3 处加起来"));
+    CHECK_EQ(vv::ifd::blockLines(st, 2).back(), std::string("样本还不够，大约还要刷 214 只"));
+    // Nothing yet: the guess goes by the 17x17's 280 cells against the 91 open ones.
+    st = t9Stats({});
+    CHECK(!st.enough);
+    CHECK_EQ(st.more, 468); // 152 x 280 / 91 = 467.7
+}
+
+TEST_CASE("ifd sites: T9 lays the blocks, counts by column, adds the T9 segments up and replays its gold map with the blocks") {
+    FakeWorld w;
+    Sites     s(w);
+    w.sites  = &s;
+    auto cmd = [&](char const* n) { s.command(n, w.pl); };
+    auto put = [&](int dx, int dz, int n, double y = P + 1.0) {
+        for (int i = 0; i < n; ++i) w.spawn(GOLEM, {TX + dx + 0.5, y, TZ + dz + 0.5});
+        w.advance(1);
+    };
+    cmd("go_t");
+    cmd("t_build"); // no villagers: the fake world spawns nothing by itself
+    auto k0 = w.log.size();
+    cmd("t_blocks");
+    CHECK(w.seen("方块摆好了，先输 t_instant，再 t_start", k0));
+    CHECK_EQ(w.getB(TX - 6, P + 1, TZ - 6), std::string("minecraft:glowstone"));
+    CHECK_EQ(w.getB(TX - 9, P + 1, TZ), std::string("minecraft:air")); // the water is gone
+    cmd("t_start");
+    CHECK(w.seen("这段要一刷出来就清掉，先输 t_instant", k0));
+    cmd("t_instant");
+    cmd("t_start");
+    CHECK(w.seen("开始计时：0 个村民，摆了方块，刷出来就清掉", k0));
+
+    put(-6, -6, 1, P + 2.0); // on top of the glowstone at (-6, -6)
+    put(3, 1, 2);            // next to the glowstone at (3, 0)
+    put(8, 8, 3);            // open ground
+    CHECK_EQ(w.count(GOLEM), 0); // cleared as they spawn
+    CHECK_EQ(w.getB(TX + 8, P, TZ + 8), std::string("minecraft:gold_block"));
+    k0 = w.log.size();
+    cmd("t_show");
+    CHECK(w.seen("T9 方块：0 秒 6 只", k0) && w.seen("还在计时", k0)); // the segment line
+    CHECK(w.seen("T9 方块：一共 6 只，每种是 3 处加起来", k0));
+    CHECK(w.seen("荧石：自己那格 1 只，周围 8 格 2 只", k0));
+    CHECK(w.seen("空地 91 格刷了 3 只", k0));
+    CHECK(w.seen("样本还不够", k0));
+    cmd("t_stop");
+    auto const& rows = w.streams["tests"];
+    CHECK_EQ(rows.size(), 2u); // the segment row, then the T9 row
+    CHECK(!rows[0].contains("kind") && rows[0].value("blocks", false) && rows[0]["label"].get<std::string>().starts_with("T9｜"));
+    CHECK(rows[1].value("kind", "") == "t9" && rows[1]["segments"] == 1 && rows[1]["total"] == 6);
+    CHECK(rows[1]["rows"][0]["self"] == 1 && rows[1]["rows"][0]["near"] == 2 && rows[1]["rows"][0]["name"] == "荧石");
+
+    // A second segment adds up with the first; enough is said once.
+    k0 = w.log.size();
+    cmd("t_start");
+    for (int dx = -8; dx <= 8; ++dx) put(dx, -8, 10); // the north row: 17 open cells, 170 golems
+    CHECK(w.seen("T9 样本够了，可以 t_stop 了", k0));
+    CHECK_EQ(std::count_if(w.log.begin() + static_cast<std::ptrdiff_t>(k0), w.log.end(), [](auto const& l) { return has(l, "样本够了"); }), 1);
+    k0 = w.log.size();
+    cmd("t_show");
+    CHECK(w.seen("T9 方块：2 段一共 176 只", k0));
+    CHECK(w.seen("样本够了", k0));
+
+    // Laying another platform stops the T9 segment and takes the blocks away.
+    k0 = w.log.size();
+    cmd("t_p19");
+    CHECK(w.seen("方块拆了", k0));
+    CHECK_EQ(w.getB(TX - 6, P + 1, TZ - 6), std::string("minecraft:air"));
+    CHECK(w.streams["tests"].back().value("kind", "") == "t9" && w.streams["tests"].back()["segments"] == 2);
+    cmd("t_start"); // a plain segment now, not T9
+    k0 = w.log.size();
+    cmd("t_stop");
+    CHECK(!w.seen("T9", k0));
+
+    // The results come back after leaving the world; the gold map lays the blocks again.
+    Sites again(w);
+    w.sites = &again;
+    k0      = w.log.size();
+    again.command("t_show", w.pl);
+    CHECK(w.seen("T9 方块：2 段一共 176 只", k0));
+    again.command("go_t_top", w.pl);
+    bool glow = false;
+    again.command("t_maps", w.pl);
+    w.advance(20 * 60, [&] {
+        glow = glow || w.getB(TX - 6, P + 1, TZ - 6) == "minecraft:glowstone";
+        return w.seen("金块图放完了", k0);
+    });
+    CHECK(glow);
+    CHECK(w.seen("金块图放完了", k0));
+    CHECK_EQ(w.getB(TX - 6, P + 1, TZ - 6), std::string("minecraft:air"));
+    for (auto const& l : w.log) CHECK(!has(l, "不认识的指令") && !has(l, "全失败了"));
+    CHECK(w.unknown.empty());
 }

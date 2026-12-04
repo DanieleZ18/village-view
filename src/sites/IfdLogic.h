@@ -1,7 +1,8 @@
 #pragma once
 // The iron farm design test sites (workbench pack 1.3.2: tools/main.js plus the pack's functions), as plain C++:
 // main tower counter, the R1-R3 comparison sites, the test village with its auto runs and gold maps.
-// Added in the mod only: R4 (villager safety stand), T8 (how far a golem must go), R7 (trident killer, 12-04).
+// Added in the mod only: R4 (villager safety stand), T8 (how far a golem must go), R7 (trident killer, 12-04),
+// T9 (which blocks also stop the 8 cells around them, 12-04).
 // The game is reached only through World: the mod implements it with LeviLamina (sites/IfdGame.cpp),
 // the core tests with a small fake world. Building and changing the sites only runs vanilla commands.
 // This folder is specific to one video and can be dropped as a whole.
@@ -152,6 +153,11 @@ private:
     void        tReset();
     void        markGold(int x, int y, int z);
 
+    // T9: which blocks also stop the 8 cells around them (12-04)
+    void       tBlocks();
+    void       blocksGone(); // the platform was laid again: the blocks are gone
+    BlockStats blockReport(int* segments) const; // every T9 segment so far plus the running one
+
     // auto runs, gold maps
     bool centerBedThere() const;
     bool atStand(std::optional<Vec3> l) const;
@@ -221,6 +227,8 @@ private:
     bool                   mSeen     = false;
     bool                   mBusy     = false;
     int                    mFillGen  = 0;
+    bool                   mBlocks   = false; // T9 blocks on the platform
+    bool                   mBlocksTold = false; // "sample is enough" said once
 
     std::optional<Auto> mAuto;
 

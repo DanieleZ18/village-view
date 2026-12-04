@@ -103,6 +103,8 @@ Result summarize(Segment const& s, std::uint64_t now, std::string at) {
     r.size   = s.size;
     r.wet    = s.wet;
     r.at     = std::move(at);
+    r.blocks = s.blocks;
+    r.cols   = s.cols;
     return r;
 }
 
@@ -163,6 +165,8 @@ std::string tHead(std::string const& label, int size, bool wet) {
         what.push_back(plat);
     } else if (tag == "T7") {
         what.push_back(broke ? std::string("拆了中心床") : plat);
+    } else if (tag == "T9") {
+        what.push_back("方块");
     } else if (tag == "T4" || tag == "T6") {
         if (!vill.empty()) what.push_back(vill);
     } else {
@@ -217,7 +221,7 @@ nlohmann::json toJson(Result const& r) {
     for (auto const& [k, v] : r.rings) rings[std::to_string(k)] = v;
     nlohmann::json cells = nlohmann::json::array();
     for (auto const& [x, z] : r.cells) cells.push_back({x, z});
-    return {
+    nlohmann::json j = {
         {"label",   r.label                                                                  },
         {"sec",     r.sec                                                                    },
         {"spawned", r.spawned                                                                },
@@ -235,6 +239,13 @@ nlohmann::json toJson(Result const& r) {
         {"wet",     r.wet                                                                    },
         {"at",      r.at                                                                     },
     };
+    if (r.blocks) { // T9 only: older rows stay as they were
+        nlohmann::json cols = nlohmann::json::array();
+        for (auto const& [c, n] : r.cols) cols.push_back({c.first, c.second, n});
+        j["blocks"] = true;
+        j["cols"]   = cols;
+    }
+    return j;
 }
 
 Result resultFromJson(nlohmann::json const& j) {
@@ -268,7 +279,115 @@ Result resultFromJson(nlohmann::json const& j) {
     r.size = j.value("size", 19);
     r.wet  = j.value("wet", true);
     r.at   = j.value("at", std::string());
+    r.blocks = j.value("blocks", false);
+    if (j.contains("cols") && j["cols"].is_array()) {
+        for (auto const& c : j["cols"]) {
+            if (c.is_array() && c.size() == 3) r.cols[{c[0].get<int>(), c[1].get<int>()}] += c[2].get<int>();
+        }
+    }
     return r;
+}
+
+BlockStats blockStats(
+    std::map<std::pair<int, int>, int> const& cols,
+    std::span<BlockSpot const>               spots,
+    std::span<std::string_view const>        names,
+    int                                      blank,
+    int                                      range,
+    int                                      hole
+) {
+    BlockStats st;
+    auto       at = [&](int dx, int dz) {
+        auto it = cols.find({dx, dz});
+        return it == cols.end() ? 0 : it->second;
+    };
+    auto inArea = [&](int dx, int dz) {
+        return std::max(std::abs(dx), std::abs(dz)) <= range && std::max(std::abs(dx), std::abs(dz)) > hole;
+    };
+    for (auto const& [c, n] : cols) {
+        if (inArea(c.first, c.second)) st.total += n;
+    }
+    int countCells = 0;
+    for (int dx = -range; dx <= range; ++dx) {
+        for (int dz = -range; dz <= range; ++dz) {
+            if (!inArea(dx, dz)) continue;
+            ++countCells;
+            bool open = std::all_of(spots.begin(), spots.end(), [&](BlockSpot const& b) {
+                return b.kind == blank || std::max(std::abs(dx - b.dx), std::abs(dz - b.dz)) >= 2;
+            });
+            if (!open) continue;
+            ++st.openCells;
+            st.openGolems += at(dx, dz);
+        }
+    }
+    st.perCell = st.openCells ? static_cast<double>(st.openGolems) / st.openCells : 0;
+    st.rows.resize(names.size());
+    for (std::size_t k = 0; k < names.size(); ++k) st.rows[k].name = std::string(names[k]);
+    for (auto const& b : spots) {
+        if (b.kind < 0 || b.kind >= static_cast<int>(st.rows.size())) continue;
+        auto& row = st.rows[b.kind];
+        ++row.spots;
+        for (int a = -1; a <= 1; ++a) {
+            for (int c = -1; c <= 1; ++c) row.grid[(c + 1) * 3 + (a + 1)] += at(b.dx + a, b.dz + c);
+        }
+    }
+    int minSpots = 0;
+    for (auto& row : st.rows) {
+        row.self    = row.grid[4];
+        row.near    = 0;
+        for (int i = 0; i < 9; ++i) row.near += i == 4 ? 0 : row.grid[i];
+        row.selfExp = round1(st.perCell * row.spots);
+        row.nearExp = round1(st.perCell * row.spots * 8);
+        if (row.spots && (!minSpots || row.spots < minSpots)) minSpots = row.spots;
+    }
+    if (minSpots && st.openCells) {
+        // Enough when perCell * minSpots >= kBlockEnough, i.e. open golems >= kBlockEnough * openCells / minSpots.
+        int need  = static_cast<int>(std::ceil(kBlockEnough * st.openCells / minSpots - 1e-9));
+        st.enough = st.openGolems >= need;
+        if (!st.enough) {
+            double ratio = st.openGolems ? static_cast<double>(st.total) / st.openGolems : static_cast<double>(countCells) / st.openCells;
+            st.more      = static_cast<int>(std::ceil((need - st.openGolems) * ratio - 1e-9));
+        }
+    }
+    return st;
+}
+
+std::vector<std::string> blockLines(BlockStats const& s, int segments) {
+    std::vector<std::string> out;
+    out.push_back(
+        segments > 1 ? std::format("T9 方块：{} 段一共 {} 只，每种是 3 处加起来", segments, s.total)
+                     : std::format("T9 方块：一共 {} 只，每种是 3 处加起来", s.total)
+    );
+    for (auto const& r : s.rows) {
+        out.push_back(std::format("{}：自己那格 {} 只，周围 8 格 {} 只，平均该有 {} 和 {}", r.name, r.self, r.near, r.selfExp, r.nearExp));
+    }
+    out.push_back(std::format("空地 {} 格刷了 {} 只，每格 {} 只", s.openCells, s.openGolems, round1(s.perCell)));
+    out.push_back(s.enough ? std::string("样本够了") : std::format("样本还不够，大约还要刷 {} 只", s.more));
+    return out;
+}
+
+nlohmann::json toJson(BlockStats const& s) {
+    nlohmann::json rows = nlohmann::json::array();
+    for (auto const& r : s.rows) {
+        rows.push_back({
+            {"name",    r.name   },
+            {"spots",   r.spots  },
+            {"self",    r.self   },
+            {"near",    r.near   },
+            {"selfExp", r.selfExp},
+            {"nearExp", r.nearExp},
+            {"grid",    r.grid   },
+        });
+    }
+    return {
+        {"total",      s.total               },
+        {"openCells",  s.openCells           },
+        {"openGolems", s.openGolems          },
+        {"perCell",    round1(s.perCell)     },
+        {"enough",     s.enough              },
+        {"more",       s.more                },
+        {"rows",       rows                  },
+    };
 }
 
 std::uint64_t elapsedTicks(Counter const& c, std::uint64_t now) {
