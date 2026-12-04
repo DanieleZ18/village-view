@@ -209,7 +209,8 @@ void VillageView::draw(::Level& level, ::Player& player, Frame const& f) {
     if (mToggles.bar) {
         sendActionBar(
             player,
-            f.village ? formatActionBar(f.stats, f.cond, f.activated, static_cast<int>(mGrid.size())) : std::string("读到：附近没有村庄")
+            (f.village ? formatActionBar(f.stats, f.cond, f.activated, static_cast<int>(mGrid.size())) : std::string("读到：附近没有村庄"))
+                + (mSpeed != 1 ? " | §e×" + std::to_string(mSpeed) + "§r" : std::string())
         );
     }
 }

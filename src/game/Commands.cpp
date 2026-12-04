@@ -15,6 +15,7 @@
 #include "mc/world/actor/Actor.h"
 #include "mc/world/actor/player/Player.h"
 #include "mc/world/level/BlockSource.h"
+#include "mc/world/Minecraft.h"
 #include "mc/world/level/Level.h"
 #include "mc/world/level/dimension/Dimension.h"
 
@@ -190,6 +191,10 @@ struct SimParams {
     int distance = 4;
 };
 
+struct SpeedParams {
+    int times = 1;
+};
+
 void registerServerCommands(JsonlSink& sink, VillageView& view) {
     auto& command = ll::command::CommandRegistrar::getInstance(false)
                         .getOrCreateCommand("vv", "village-view", CommandPermissionLevel::Any);
@@ -262,6 +267,27 @@ void registerServerCommands(JsonlSink& sink, VillageView& view) {
         }
         for (auto const& line : view.info(*static_cast<::Player*>(entity))) output.success("{}", line);
     });
+
+    // Game speed (12-04): the game's own simulation time scale, so that long tests need less waiting. The rules of a
+    // tick are not touched; only how many ticks run per second. A new world always starts at 1.
+    view.setSpeed(1);
+    if (auto mc = ll::service::getMinecraft(false)) mc->setSimTimeScale(1.0f);
+    command.overload<SpeedParams>().text("speed").required("times").execute(
+        [&view](::CommandOrigin const&, ::CommandOutput& output, SpeedParams const& p) {
+            if (p.times < 1 || p.times > 20) {
+                output.error("{}", "[village-view] 倍数要 1～20");
+                return;
+            }
+            auto mc = ll::service::getMinecraft(false);
+            if (!mc) {
+                output.error("{}", "[village-view] 读不到游戏");
+                return;
+            }
+            mc->setSimTimeScale(static_cast<float>(p.times));
+            view.setSpeed(p.times);
+            output.success("[village-view] 游戏速度 ×{}", p.times);
+        }
+    );
 }
 
 } // namespace vv

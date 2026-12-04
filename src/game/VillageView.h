@@ -38,6 +38,8 @@ public:
     std::optional<bool> toggle(std::string const& name); // new state; empty for an unknown name
     void                setAll(bool on);
     void                setSimDistance(int distance);
+    void                setSpeed(int times) { mSpeed = times; } // shown on the action bar when not 1 (set by /vv speed)
+    [[nodiscard]] int   speed() const { return mSpeed; }
     [[nodiscard]] int   simDistance() const { return mSim; }
     std::size_t         clearGolems();
     void                addGolem(Vec3 const& feet); // a golem spawn (from GolemWatch), drawn red
@@ -67,6 +69,7 @@ private:
     ll::event::ListenerPtr  mTickListener;
     bool                    mEnabled = false;
     int                     mSim     = 4;
+    int                     mSpeed   = 1; // game speed, not saved: every world starts at 1
     ViewToggles             mToggles;
     bool                    mDirty     = true;
     bool                    mGridDirty = true;
