@@ -32,12 +32,17 @@ constexpr std::uint64_t SETTLE = 10 * 20, FIRST_WAIT = 25 * 60 * 20, FIRE_GIVEUP
 constexpr int           SHIFTS[] = {0, 10000};
 constexpr int           LEAD     = 300; // ticks before a work shift starts
 
-char const* const PIT_LABEL[] = {"下半砖", "整块石砖", "打开的栅栏门", "营火（不放岩浆）", "岩浆块（不放岩浆）", "灵魂营火（不放岩浆）"};
+char const* const PIT_LABEL[] = {"下半砖", "整块石砖", "打开的栅栏门", "营火（不放岩浆）", "岩浆块（不放岩浆）", "灵魂营火（不放岩浆）",
+                                  "整块石砖（滑动矿车）", "岩浆块（不放岩浆，滑动矿车）"};
 static_assert(std::size(data::kR1Pits) == Sites::kPits && std::size(PIT_LABEL) == Sites::kPits);
+
+// 12-05 evening: R1's two slide pits (G, H), as said in chat; a cart standing still this long counts as stopped.
+std::string const       SLIDE_NAME[] = {"石砖滑动矿车坑", "岩浆块滑动矿车坑"};
+constexpr std::uint64_t R1_STOPPED   = 5 * 20;
 
 bool in(double v, double lo, double hi) { return v >= lo && v < hi; }
 
-bool inR1(Vec3 const& l) { return in(l.x, 2982, 3054) && in(l.z, -6, 6) && in(l.y, 270, 300); }
+bool inR1(Vec3 const& l) { return in(l.x, 2982, 3078) && in(l.z, -6, 6) && in(l.y, 270, 300); } // 12-05: eight pits to x=3072
 bool inR3(Vec3 const& l) { return in(l.x, 2970, 3030) && in(l.z, 145, 175) && in(l.y, 270, 300); }
 bool inT(Vec3 const& l) { return in(l.x, TX - 18, TX + 19) && in(l.z, TZ - 15, TZ + 16) && in(l.y, 276, 298); }
 
@@ -374,7 +379,7 @@ void Sites::r1Drop(std::optional<Vec3> src) {
         }
         trackSummoned(at, std::string("R1") + pit.key);
     }
-    say("六个坑各丢了一只，都死了再丢，丢够 5 轮输 r1_check");
+    say("八个坑各丢了一只，都死了再丢，丢够 5 轮输 r1_check");
 }
 
 void Sites::r1Check() {
@@ -407,6 +412,28 @@ void Sites::r1Check() {
             s.poppy += cartPoppy;
             cartInfo = std::format("，矿车 {} 辆、车里还有铁锭 {}{}", carts.size(), inCarts, unknown ? std::format("、{} 辆读不到", unknown) : "");
         }
+        // 12-05 evening: G and H have no hoppers or chest; one minecart with hopper runs back and forth under the 3x3.
+        if (data::kR1SlidePits.find(pit.key) != std::string_view::npos) {
+            auto carts = mW.carts({pit.x + 0.5, static_cast<double>(data::kR1RailY), data::kR1Z + 0.5}, 2.5);
+            for (auto const& c : carts) {
+                s.iron  += c.iron;
+                s.poppy += c.poppy;
+            }
+            auto const& sw = mR1Slide[i];
+            if (carts.empty()) {
+                cartInfo = "，没找到滑动矿车";
+            } else if (carts.size() > 1) {
+                cartInfo = std::format("，滑动矿车有 {} 辆", carts.size());
+            } else if (carts[0].size < 0) {
+                cartInfo = "，滑动矿车读不到车里";
+            } else if (!sw.pos) {
+                cartInfo = "，滑动矿车 1 辆";
+            } else if (now() - sw.movedAt >= R1_STOPPED) {
+                cartInfo = std::format("，滑动矿车停着，{} 秒没动", (now() - sw.movedAt) / 20);
+            } else {
+                cartInfo = "，滑动矿车在跑";
+            }
+        }
         int  n   = mR1Died[i];
         auto per = n ? std::format("，每只平均 {} 个", round1(static_cast<double>(s.iron) / n)) : std::string();
         auto const& kt = mR1Kt[i];
@@ -428,6 +455,66 @@ void Sites::r1Check() {
         out.push_back(std::format("{}：死了 {} 只{}，铁锭 {}、虞美人 {}{}{}{}", PIT_LABEL[i], n, kts, s.iron, s.poppy, cartInfo, per, yInfo));
     }
     say("R1 结果｜" + join(out, "｜"));
+}
+
+// ---------- R1 slide pits (12-05 evening): one minecart with hopper running an S through the 3x3 ----------
+
+namespace {
+// The block each rail of the route should be, for testforblock.
+std::string slideBlock(int i) {
+    return data::kR1SlidePowered[i] ? std::format("golden_rail [\"rail_direction\"={},\"rail_data_bit\"=true]", data::kR1SlideDir[i])
+                                    : std::format("rail [\"rail_direction\"={}]", data::kR1SlideDir[i]);
+}
+} // namespace
+
+// Half a second after building: read every rail of both routes back (the game may reshape rails next to each other) and
+// count the carts. Only what is wrong is said.
+void Sites::r1SlideBuilt() {
+    for (int i = 0; i < kPits; ++i) {
+        auto const& pit = data::kR1Pits[i];
+        if (data::kR1SlidePits.find(pit.key) == std::string_view::npos) continue;
+        auto const&              name = SLIDE_NAME[pit.key - 'G'];
+        std::vector<std::string> bad;
+        bool                     unpowered = false;
+        for (int r = 0; r < static_cast<int>(std::size(data::kR1SlideRoute)); ++r) {
+            auto const& c = data::kR1SlideRoute[r];
+            int         x = pit.x + c.x, z = data::kR1Z + c.z;
+            if (mW.run(std::format("testforblock {} {} {} {}", x, data::kR1RailY, z, slideBlock(r)))) continue;
+            if (data::kR1SlidePowered[r]
+                && mW.run(std::format("testforblock {} {} {} golden_rail [\"rail_direction\"={},\"rail_data_bit\"=false]", x, data::kR1RailY, z, data::kR1SlideDir[r]))) {
+                unpowered = true;
+                continue;
+            }
+            bad.push_back(std::format("({}, {})", x, z));
+        }
+        if (!bad.empty()) say(std::format("{}的铁轨有 {} 格方向不对：{}", name, bad.size(), join(bad, "、")));
+        if (unpowered) say(std::format("{}两头的动力铁轨没通电", name));
+        auto n = mW.carts({pit.x + 0.5, static_cast<double>(data::kR1RailY), data::kR1Z + 0.5}, 2.5).size();
+        if (n != 1) say(std::format("{}的矿车有 {} 辆，应该是 1 辆", name, n));
+    }
+}
+
+// Once a second while R1 is built and the player is by it: a cart that has not moved for R1_STOPPED is said once.
+void Sites::r1SlideSecond() {
+    if (!mR1Built || !near(mW.player(), "r1")) return;
+    for (int i = 0; i < kPits; ++i) {
+        auto const& pit = data::kR1Pits[i];
+        if (data::kR1SlidePits.find(pit.key) == std::string_view::npos) continue;
+        auto  found = mW.entities("minecraft:hopper_minecart", {pit.x + 0.5, static_cast<double>(data::kR1RailY), data::kR1Z + 0.5}, 2.5);
+        auto& sw    = mR1Slide[i];
+        if (found.size() != 1) continue; // none or more: r1_check says it
+        auto p = found[0].pos;
+        if (!sw.pos || std::hypot(p.x - sw.pos->x, p.z - sw.pos->z) > 0.05) {
+            if (sw.pos && sw.told) say(std::format("{}的矿车又跑起来了", SLIDE_NAME[pit.key - 'G']));
+            sw.movedAt = now();
+            sw.told    = false;
+        } else if (!sw.told && now() - sw.movedAt >= R1_STOPPED) {
+            sw.told = true;
+            say(std::format("{}的矿车停了，在 ({:.1f}, {:.1f})", SLIDE_NAME[pit.key - 'G'], p.x, p.z));
+            mW.append("tests", {{"kind", "r1_slide_stopped"}, {"pit", std::string(1, pit.key)}, {"x", p.x}, {"z", p.z}, {"day", mW.today()}, {"at", mW.clock()}});
+        }
+        sw.pos = p;
+    }
 }
 
 // ---------- R3: three golems into each hole, timed ----------
@@ -2346,6 +2433,7 @@ void Sites::second() {
     if (!mR3Reported && now() - mR3T0 > 90 * 20) r3Report(true);
     t8Second();
     t10Second();
+    r1SlideSecond();
     if (mR7.golem && !mR7.golem->dead && !mR7.golem->raised) { // 12-05: held up on a piston head, as in the trial
         for (auto const& e : mW.entities(GOLEM, {data::kR7X + 1.0, static_cast<double>(data::kR7F), data::kR7Z + 1.0}, 4.0)) {
             if (e.id != mR7.golem->id || e.pos.y < data::kR7F + 0.9) continue;
@@ -2441,7 +2529,10 @@ void Sites::command(std::string const& m, std::optional<Vec3> src) {
         guarded("r1", [&] {
             r1Reset();
             runQuiet(data::kR1Build);
-            say("R1 搭好了，输 r1_drop 往六个坑里丢铁傀儡");
+            mR1Built = true;
+            for (auto& sw : mR1Slide) sw = {};
+            after(10, [this] { r1SlideBuilt(); });
+            say("R1 搭好了，输 r1_drop 往八个坑里丢铁傀儡");
             for (int i = 0; i < kPits; ++i) { // 12-05: nine carts under each of the two cart pits
                 auto const& pit = data::kR1Pits[i];
                 if (data::kR1CartPits.find(pit.key) == std::string_view::npos) continue;
@@ -2457,6 +2548,7 @@ void Sites::command(std::string const& m, std::optional<Vec3> src) {
     } else if (m == "r1_clear") {
         guarded("r1", [&] {
             runQuiet(data::kR1Clear);
+            mR1Built = false;
             say("R1 拆掉了");
         });
     } else if (m == "r2_build") {

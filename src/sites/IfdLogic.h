@@ -83,7 +83,7 @@ public:
     void onItemSpawn(Vec3 const& pos);
     void onTick(); // every server tick
 
-    static constexpr int kPits = 6; // R1 pits (A..F); checked against the site data in IfdLogic.cpp
+    static constexpr int kPits = 8; // R1 pits (A..H, G and H added 12-05); checked against the site data in IfdLogic.cpp
 
     [[nodiscard]] bool watchesItems() const; // R1 golems around: item spawns are wanted
     [[nodiscard]] bool knows(std::int64_t id) const;
@@ -136,6 +136,8 @@ private:
     void r1Reset();
     void r1Drop(std::optional<Vec3> src);
     void r1Check();
+    void r1SlideBuilt(); // 12-05: read back the slide pits' rails and carts after building
+    void r1SlideSecond(); // once a second: is each slide cart still moving
     void r3Drop(std::optional<Vec3> src);
     void r3Report(bool timeout);
     void r3Status();
@@ -261,6 +263,13 @@ private:
     std::vector<double>                     mR1Kt[kPits];
     std::vector<double>                     mR1Items[kPits];
     std::uint64_t                           mR1LastDeath = 0;
+    struct SlideWatch {                                  // 12-05: the one minecart with hopper running in a slide pit
+        std::optional<Vec3> pos;
+        std::uint64_t       movedAt = 0;
+        bool                told    = false; // "stopped" said for this stop
+    };
+    bool       mR1Built = false; // built by r1_build since the last r1_clear
+    SlideWatch mR1Slide[kPits];
 
     int                                     mR3Round = 0;
     std::uint64_t                           mR3T0    = 0;

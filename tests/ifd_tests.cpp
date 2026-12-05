@@ -11,6 +11,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <format>
 #include <functional>
 #include <map>
 #include <set>
@@ -554,7 +555,7 @@ TEST_CASE("ifd sites: the whole test village flow in the fake world (smoke.mjs)"
     cmd("go_r1");
     cmd("r1_build");
     cmd("r1_drop");
-    CHECK_EQ(w.count(GOLEM), 6);
+    CHECK_EQ(w.count(GOLEM), 8);
     cmd("r1_check");
     CHECK(w.seen("R1 结果"));
 
@@ -826,16 +827,16 @@ TEST_CASE("ifd sites: R1 has a sixth pit, a lit soul campfire without lava, and 
     w.sites  = &s;
     auto cmd = [&](char const* n) { s.command(n, w.pl); };
     cmd("go_r1");
-    CHECK(std::abs(w.pl.x - 3018.5) < 0.01); // the stand moved to the middle of the six pits
+    CHECK(std::abs(w.pl.x - 3030.5) < 0.01 && std::abs(w.pl.z - -38.5) < 0.01); // 12-05 evening: the middle of the eight pits
     cmd("r1_build");
-    CHECK(w.seen("往六个坑里丢铁傀儡"));
+    CHECK(w.seen("往八个坑里丢铁傀儡"));
     CHECK_EQ(w.getB(3048, P - 2, 0), "minecraft:soul_campfire");
     CHECK(has(w.states[{3048, P - 2, 0}], "\"extinguished\"=false"));
     CHECK_EQ(w.getB(3048, P - 1, 0), "minecraft:air"); // no lava in this pit
     CHECK_EQ(w.getB(3048, P - 4, 0), "minecraft:chest");
     CHECK_EQ(w.getB(3036, P - 2, 0), "minecraft:magma"); // the fifth pit is where it was
     // 12-05: under the stone bricks and the magma, rails with a minecart with hopper on each, hoppers under them, chest below.
-    CHECK_EQ(w.count("minecraft:hopper_minecart"), 18);
+    CHECK_EQ(w.count("minecraft:hopper_minecart"), 20); // 9 + 9 standing, 1 + 1 sliding (12-05 evening)
     CHECK(!w.seen("矿车有"));
     for (int x : {3000, 3036}) {
         for (int dx = -1; dx <= 1; ++dx)
@@ -853,12 +854,12 @@ TEST_CASE("ifd sites: R1 has a sixth pit, a lit soul campfire without lava, and 
     w.boxes[{3000, P - 5, 0}].iron = 1;
     // Building again does not stack carts on carts.
     cmd("r1_build");
-    CHECK_EQ(w.count("minecraft:hopper_minecart"), 18);
+    CHECK_EQ(w.count("minecraft:hopper_minecart"), 20);
     for (auto const& [id, e] : w.ents) {
         if (e.type == "minecraft:hopper_minecart" && std::abs(e.pos.x - 3000.5) < 0.01 && std::abs(e.pos.z - 0.5) < 0.01) w.cartBoxes[id].iron = 2;
     }
     cmd("r1_drop");
-    CHECK_EQ(w.count(GOLEM), 6);
+    CHECK_EQ(w.count(GOLEM), 8);
     std::int64_t soul = 0;
     for (auto const& [id, e] : w.ents) {
         if (e.type == GOLEM && std::abs(e.pos.x - 3048.5) < 0.01) soul = id;
@@ -875,6 +876,67 @@ TEST_CASE("ifd sites: R1 has a sixth pit, a lit soul campfire without lava, and 
     cmd("r1_clear");
     CHECK_EQ(w.getB(3048, P - 2, 0), "minecraft:air");
     CHECK_EQ(w.count("minecraft:hopper_minecart"), 0);
+    CHECK(w.unknown.empty());
+}
+
+TEST_CASE("ifd sites: R1's two slide pits lay one S-shaped route under the 3x3, count the one cart's iron, and say when it stops") {
+    FakeWorld w;
+    Sites     s(w);
+    w.sites  = &s;
+    auto cmd = [&](char const* n) { s.command(n, w.pl); };
+    cmd("go_r1");
+    cmd("r1_build");
+    w.advance(15); // the rails are read back half a second after building
+    CHECK(!w.seen("方向不对") && !w.seen("没通电") && !w.seen("应该是 1 辆"));
+    for (int x : {3060, 3072}) {
+        std::set<std::pair<int, int>> cells;
+        for (std::size_t r = 0; r < std::size(d::kR1SlideRoute); ++r) {
+            auto const& c = d::kR1SlideRoute[r];
+            cells.insert({c.x, c.z});
+            CHECK_EQ(w.getB(x + c.x, P - 3, c.z), d::kR1SlidePowered[r] ? "minecraft:golden_rail" : "minecraft:rail");
+            CHECK(has(w.states[{x + c.x, P - 3, c.z}], std::format("\"rail_direction\"={}", d::kR1SlideDir[r])));
+            CHECK_EQ(w.getB(x + c.x, P - 4, c.z), d::kR1SlidePowered[r] ? "minecraft:redstone_block" : "minecraft:stone_bricks");
+        }
+        CHECK_EQ(cells.size(), 9u); // every cell of the 3x3 once
+        CHECK_EQ(w.getB(x - 2, P - 3, -1), "minecraft:stone_bricks"); // the west end pushes off stone, not glass
+        CHECK_EQ(w.getB(x + 2, P - 3, 1), "minecraft:stone_bricks");
+        CHECK_EQ(w.getB(x - 2, P - 3, 0), "minecraft:glass");
+        CHECK_EQ(w.getB(x, P - 5, 0), "minecraft:stone_bricks"); // no chest
+        CHECK_EQ(w.countBlocks("minecraft:hopper"), 9 * 6);       // only the six old pits have hoppers
+    }
+    CHECK_EQ(w.getB(3060, P - 1, 0), "minecraft:lava");   // G: stone bricks hold lava, like B
+    CHECK_EQ(w.getB(3072, P - 2, 0), "minecraft:magma");  // H: magma, no lava, like E
+    CHECK_EQ(w.getB(3072, P - 1, 0), "minecraft:air");
+    // The fake carts never move: after 5 s by R1 each slide pit says so once, and records it.
+    w.advance(20 * 6);
+    CHECK(w.seen("石砖滑动矿车坑的矿车停了，在 (3059.5, -0.5)"));
+    CHECK(w.seen("岩浆块滑动矿车坑的矿车停了"));
+    CHECK(w.streams["tests"].back().value("kind", "") == "r1_slide_stopped");
+    std::int64_t g = 0;
+    for (auto& [id, e] : w.ents) {
+        if (e.type == "minecraft:hopper_minecart" && std::abs(e.pos.x - 3059.5) < 0.01) {
+            g                   = id;
+            w.cartBoxes[id].iron = 4;
+            e.pos.x += 1; // it runs again
+        }
+    }
+    CHECK(g != 0);
+    w.advance(25);
+    CHECK(w.seen("石砖滑动矿车坑的矿车又跑起来了"));
+    cmd("r1_check");
+    CHECK(w.seen("整块石砖（滑动矿车）：死了 0 只，铁锭 4、虞美人 0，滑动矿车在跑"));
+    CHECK(w.seen("岩浆块（不放岩浆，滑动矿车）：死了 0 只，铁锭 0、虞美人 0，滑动矿车停着，"));
+    // A cart that went missing is said as it is.
+    w.ents.erase(g);
+    auto k0 = w.log.size();
+    cmd("r1_check");
+    CHECK(w.seen("整块石砖（滑动矿车）：死了 0 只，铁锭 0、虞美人 0，没找到滑动矿车", k0));
+    cmd("r1_clear");
+    CHECK_EQ(w.getB(3060, P - 4, -1), "minecraft:air"); // the redstone blocks go too
+    CHECK_EQ(w.count("minecraft:hopper_minecart"), 0);
+    k0 = w.log.size();
+    w.advance(20 * 10);
+    CHECK(!w.seen("停了", k0)); // nothing watched once R1 is cleared
     CHECK(w.unknown.empty());
 }
 
