@@ -137,9 +137,14 @@ public:
     [[nodiscard]] int                 timeOfDay() const override { return ((tod % 24000) + 24000) % 24000; }
     [[nodiscard]] std::string         block(BlockPos const& p) const override { return getB(p.x, p.y, p.z); }
     [[nodiscard]] std::vector<BlockPos> containers(vv::BlockBox const&) const override { return {}; }
+    bool cartsInBlocks = false; // a test's own rule: a block with no container of its own reads a cart near it (12-05)
     [[nodiscard]] std::optional<vv::ifd::ContainerInfo> container(BlockPos const& p) const override {
         auto b = getB(p.x, p.y, p.z);
-        if (b != "minecraft:dispenser" && b != "minecraft:chest" && b != "minecraft:hopper") return std::nullopt;
+        if (b != "minecraft:dispenser" && b != "minecraft:chest" && b != "minecraft:hopper") {
+            if (!cartsInBlocks) return std::nullopt;
+            for (auto const& c : carts({p.x + 0.5, p.y + 0.5, p.z + 0.5}, 1.5)) return c.box;
+            return std::nullopt;
+        }
         auto it = boxes.find({p.x, p.y, p.z});
         return it == boxes.end() ? vv::ifd::ContainerInfo{} : it->second;
     }
@@ -986,6 +991,7 @@ TEST_CASE("ifd sites: R1's two slide pits lay one S-shaped route under the 3x3, 
     CHECK(g != 0);
     w.advance(25);
     CHECK(w.seen("告示牌滑动矿车坑的矿车又跑起来了"));
+    w.cartsInBlocks = true; // 12-05 third trial: the cart read again through the floor blocks gave 65 iron for 13
     cmd("r1_check");
     CHECK(w.seen("告示牌托岩浆（滑动矿车）：丢了 0 只，死了 0 只，铁锭 4、虞美人 0，滑动矿车在跑，车在 (3060.5, -0.5)"));
     CHECK(w.seen("岩浆块（不放岩浆，滑动矿车）：丢了 0 只，死了 0 只，铁锭 0、虞美人 0，滑动矿车停着，"));
@@ -1059,7 +1065,7 @@ TEST_CASE("ifd sites: r1_drop skips a pit whose golem is alive, and each R1 gole
     k0 = w.log.size();
     cmd("r1_check");
     CHECK(w.seen("岩浆块（不放岩浆）：丢了 2 只，死了 2 只，平均", k0));
-    CHECK(w.seen("1 只报了两次死，只算一次", k0));
+    CHECK(!w.seen("报了两次死", k0)); // 12-05 third trial: kept in the record only
     CHECK(w.seen("下半砖：丢了 2 只，死了 3 只，平均", k0));
     CHECK(w.seen("其中 1 只不是 r1_drop 丢的", k0));
     CHECK(w.seen("掉出来铁锭 4、虞美人 1，坑里还躺着铁锭 4", k0));
@@ -1071,6 +1077,7 @@ TEST_CASE("ifd sites: r1_drop skips a pit whose golem is alive, and each R1 gole
     CHECK(last.value("kind", "") == "r1");
     auto const& b = last["pits"][1];
     CHECK(b.value("dropIron", 0) == 4 && b.value("lyingIron", 0) == 4 && b.value("label", "") == "告示牌托岩浆");
+    CHECK(last["pits"][4].value("again", 0) == 1);
     CHECK(w.unknown.empty());
 }
 
@@ -1807,6 +1814,7 @@ TEST_CASE("ifd sites: T10 puts an outpost east of the test village, reads the vi
     CHECK_EQ(w.getB(3088, d::kBedY, TZ), "minecraft:air"); // nothing placed
     cmd("go_t");
     cmd("t_v30");
+    CHECK(w.seen("现在 10 个，补到 30 个，5 秒放一个", k0));
     w.advance(20 * 200, [&] { return w.seen("30 个村民放完了", k0); });
     cmd("go_t10");
 

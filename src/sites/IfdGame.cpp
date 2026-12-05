@@ -189,6 +189,9 @@ public:
         auto*      r = region();
         ::BlockPos pos{p.x, p.y, p.z};
         if (!r || !r->hasChunksAt(pos, 0, false)) return std::nullopt;
+        // 12-05 third trial: only a block's own container. tryGetContainer also hands back a minecart with hopper standing
+        // there, and the sliding cart was counted again for every block it touched.
+        if (!r->getBlockEntity(pos)) return std::nullopt;
         auto c = r->tryGetContainer(pos);
         if (!c) return std::nullopt;
         ContainerInfo info;

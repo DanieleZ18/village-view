@@ -433,14 +433,18 @@ void Sites::r1Check() {
         for (int dx = -1; dx <= 1; ++dx) {
             for (int dz = -1; dz <= 1; ++dz) locs.push_back({pit.x + dx, pit.chestY + 1, data::kR1Z + dz});
         }
+        bool cartPit  = data::kR1CartPits.find(pit.key) != std::string_view::npos;
+        bool slidePit = data::kR1SlidePits.find(pit.key) != std::string_view::npos;
+        // 12-05 third trial: the slide pits have no chest or hoppers. Reading their stone floor came back with the sliding
+        // cart's inventory four times over (65 iron for 13 dropped), so nothing there is read as a block.
         std::vector<ContainerRow> rows;
-        for (auto const& l : locs) {
-            if (auto r = mW.container(l)) rows.push_back({l, *r});
+        if (!slidePit) {
+            for (auto const& l : locs) {
+                if (auto r = mW.container(l)) rows.push_back({l, *r});
+            }
         }
         auto s        = sumContainers(rows);
         int  boxIron  = s.iron;
-        bool cartPit  = data::kR1CartPits.find(pit.key) != std::string_view::npos;
-        bool slidePit = data::kR1SlidePits.find(pit.key) != std::string_view::npos;
         nlohmann::json pj{{"pit", std::string(1, pit.key)}, {"label", PIT_LABEL[i]}};
         // 12-05: the cart pits have rails and minecarts with hopper under the layer that holds the golem; what is still in
         // the carts counts too. 12-05 second trial: every cart is listed with where it stands (one pit read 75 iron from
@@ -490,7 +494,7 @@ void Sites::r1Check() {
                               : std::format("，平均 {} 秒死，最慢 {} 秒", avg(kt), *std::max_element(kt.begin(), kt.end()));
         std::string who;
         if (mR1Extra[i]) who += std::format("，其中 {} 只不是 r1_drop 丢的", mR1Extra[i]);
-        if (mR1Again[i]) who += std::format("，{} 只报了两次死，只算一次", mR1Again[i]);
+        // 12-05 third trial: almost every golem's death came twice; it is counted once and kept in the record ("again").
         int alive = 0;
         for (auto const& [id, tag] : mTags) alive += tag.where == std::string("R1") + pit.key ? 1 : 0;
         if (alive) who += std::format("，还有 {} 只没死", alive);
@@ -719,7 +723,10 @@ void Sites::fillVillagers(Layout const& v, Fill& f, int n, std::optional<Vec3> s
         return say(std::format("撤到 {} 个村民了，直接 {}", n, v.next));
     }
     if (have == n) return say(std::format("现在就是 {} 个村民", n));
-    if (have > 0) placeBeds(v); // beds missing after an earlier fill was cut short
+    if (have > 0) {
+        placeBeds(v); // beds missing after an earlier fill was cut short
+        say(std::format("现在 {} 个，补到 {} 个，5 秒放一个", have, n));
+    }
     f.todo.clear();
     for (int i = 0; i < count && static_cast<int>(f.todo.size()) < n - have; ++i) {
         if (!occ[i]) f.todo.push_back(i);
