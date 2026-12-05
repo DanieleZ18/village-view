@@ -1,5 +1,6 @@
 #include "sites/IfdGame.h"
 
+#include <algorithm>
 #include <cmath>
 #include <ctime>
 #include <exception>
@@ -13,6 +14,9 @@
 
 #include "ll/api/command/CommandHandle.h"
 #include "ll/api/command/CommandRegistrar.h"
+#include "ll/api/command/runtime/ParamKind.h"
+#include "ll/api/command/runtime/RuntimeCommand.h"
+#include "ll/api/command/runtime/RuntimeOverload.h"
 #include "ll/api/event/EventBus.h"
 #include "ll/api/event/entity/MobDieEvent.h"
 #include "ll/api/event/world/ServerLevelTickEvent.h"
@@ -33,6 +37,7 @@
 #include "mc/world/actor/ai/village/POIInstance.h"
 #include "mc/world/actor/ai/village/Village.h"
 #include "mc/world/actor/ai/village/VillageManager.h"
+#include "mc/world/actor/item/ItemActor.h"
 #include "mc/world/actor/player/Player.h"
 #include "mc/world/item/ItemStack.h"
 #include "mc/world/level/BlockPos.h"
@@ -202,8 +207,9 @@ public:
     }
 
     // 12-05: a minecart with hopper keeps its items in the entity's ContainerComponent (read only, never changed).
-    [[nodiscard]] std::vector<ContainerInfo> carts(Vec3 const& c, double radius) const override {
-        std::vector<ContainerInfo> out;
+    // 12-05 second trial: with where each cart stands, and only carts whose feet are within radius (not just in the box).
+    [[nodiscard]] std::vector<CartInfo> carts(Vec3 const& c, double radius) const override {
+        std::vector<CartInfo> out;
         auto*                      r = region();
         if (!r) return out;
         auto   f = static_cast<float>(radius);
@@ -211,6 +217,8 @@ public:
                    ::Vec3{static_cast<float>(c.x) + f, static_cast<float>(c.y) + f, static_cast<float>(c.z) + f}};
         for (auto* a : r->getEntities(box, 0.0f)) {
             if (!a || !a->isAlive() || a->getTypeName() != "minecraft:hopper_minecart") continue;
+            auto feet = toVec(a->getFeetPos());
+            if (std::hypot(feet.x - c.x, feet.y - c.y, feet.z - c.z) > radius) continue;
             ContainerInfo info;
             if (auto comp = a->getEntityContext().tryGetComponent<::ContainerComponent>()) {
                 ::Container const& box2 = comp->mContainer.get();
@@ -228,7 +236,25 @@ public:
             } else {
                 info.size = -1; // no container component found: contents unknown
             }
-            out.push_back(info);
+            out.push_back({feet, info});
+        }
+        return out;
+    }
+
+    // Item entities with their stack (R1 counts what each pit's golems dropped; read only).
+    [[nodiscard]] std::vector<Drop> drops(Vec3 const& c, double radius) const override {
+        std::vector<Drop> out;
+        auto*             r = region();
+        if (!r) return out;
+        auto   f = static_cast<float>(radius);
+        ::AABB box{::Vec3{static_cast<float>(c.x) - f, static_cast<float>(c.y) - f, static_cast<float>(c.z) - f},
+                   ::Vec3{static_cast<float>(c.x) + f, static_cast<float>(c.y) + f, static_cast<float>(c.z) + f}};
+        for (auto* a : r->getEntities(box, 0.0f)) {
+            if (!a || !a->isAlive() || a->getTypeName() != "minecraft:item") continue;
+            auto feet = toVec(a->getFeetPos());
+            if (std::hypot(feet.x - c.x, feet.y - c.y, feet.z - c.z) > radius) continue;
+            auto const& stack = static_cast<::ItemActor*>(a)->item();
+            out.push_back({a->getOrCreateUniqueID().rawID, feet, stack.getTypeName(), static_cast<int>(stack.mCount)});
         }
         return out;
     }
@@ -324,7 +350,7 @@ public:
     }
 
     // Items near R1 (the only polled entities): every one in the box around the eight pits (12-05: x 2988..3072).
-    [[nodiscard]] std::vector<EntityRef> r1Items() const { return entities("minecraft:item", {3030, 285, 0}, 50); }
+    [[nodiscard]] std::vector<Drop> r1Items() const { return drops({3030, 285, 0}, 50); }
 
 private:
     ::Player* thePlayer() const {
@@ -423,7 +449,7 @@ struct Game::Impl {
             return;
         }
         for (auto const& e : items) {
-            if (mItemsSeen.insert(e.id).second) mSites->onItemSpawn(e.pos);
+            if (mItemsSeen.insert(e.id).second) mSites->onItemSpawn(e);
         }
     }
 
@@ -495,14 +521,28 @@ void Game::stop() {
 
 void Game::registerCommands() {
     mImpl->reset();
-    auto& command = ll::command::CommandRegistrar::getInstance(false)
-                        .getOrCreateCommand("ifd", "iron-farm-design", CommandPermissionLevel::GameDirectors);
-    auto* impl = mImpl.get();
-    for (auto const& name : Sites::names()) {
-        command.overload().text(name).execute([impl, name](::CommandOrigin const& origin, ::CommandOutput& output) {
-            impl->command(name, origin, output);
+    auto& registrar = ll::command::CommandRegistrar::getInstance(false);
+    auto& command   = registrar.getOrCreateCommand("ifd", "iron-farm-design", CommandPermissionLevel::GameDirectors);
+    auto* impl      = mImpl.get();
+    // 12-05 second trial: one overload per name (text) made the client list every /ifd line whatever was typed. One
+    // enum parameter instead, like /gamerule's: the client offers only the names that start with what is typed.
+    std::vector<std::pair<std::string, std::uint64_t>> values;
+    for (auto const& name : Sites::names()) values.emplace_back(name, values.size());
+    registrar.tryRegisterRuntimeEnum("IfdName", values); // already there (another world this session): same values
+    command.runtimeOverload()
+        .required("name", ll::command::ParamKind::Enum, "IfdName")
+        .execute([impl](::CommandOrigin const& origin, ::CommandOutput& output, ll::command::RuntimeCommand const& self) {
+            auto const& p = self["name"];
+            if (!p.hold(ll::command::ParamKind::Enum)) {
+                output.error("{}", "读不到指令名");
+                return;
+            }
+            auto const& e = p.get<ll::command::ParamKind::Enum>();
+            auto const& names = Sites::names();
+            // The enum index is the position in Sites::names(); the name the player typed is matched again to be safe.
+            auto it = std::find(names.begin(), names.end(), e.name);
+            impl->command(it != names.end() ? *it : (e.index < names.size() ? names[e.index] : e.name), origin, output);
         });
-    }
 }
 
 } // namespace vv::ifd

@@ -27,6 +27,9 @@ public:
     void subscribe(Callback callback) { mCallbacks.push_back(std::move(callback)); }
     void start();
     void stop();
+    // A local world is starting (12-05 second trial): forget every actor seen so far. A new world with the same name could
+    // otherwise keep the old world's ids, and a new golem whose id an old one had would never be reported.
+    void restart();
 
 private:
     void onTick(::Level& level);

@@ -57,6 +57,12 @@ void GolemWatch::stop() {
     mSpawnListener.reset();
 }
 
+void GolemWatch::restart() {
+    mLevel = nullptr;
+    mWorld.clear();
+    mTracker.reset();
+}
+
 void GolemWatch::report(::Actor& actor, std::string const& type, Vec3 const& feet, bool fromEvent) {
     for (auto const& cb : mCallbacks) cb(actor, type, feet, fromEvent);
 }

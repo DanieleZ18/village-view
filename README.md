@@ -46,7 +46,7 @@ xmake -y
 - `/vv skip 60 10`：用 10 倍速快进 60 分钟游戏时间，到了自己回到 1 倍。
 - `/vv stop`：关掉显示。
 
-刷铁塔设计的测试场地（主塔计数、R1～R4、R7 对照、测试村、自动跑、金块图、T8、T9 方块、T10 前哨、T12 和 T13 的小村）：`/ifd help` 列出全部（八行），都是 `/ifd` 加名字。场地只用原版指令搭（`fill`、`setblock`、`summon`），要站在场地旁边输（`/ifd go_t` 之类会传过去）。
+刷铁塔设计的测试场地（主塔计数、R1～R4、R7 对照、测试村、自动跑、金块图、T8、T9 方块、T10 前哨、T12 和 T13 的小村）：`/ifd help` 列出全部（八行），都是 `/ifd` 加名字（输开头几个字，提示里只剩对得上的）。场地只用原版指令搭（`fill`、`setblock`、`summon`），要站在场地旁边输（`/ifd go_t` 之类会传过去）。
 
 记录在 mod 文件夹的 `data/<世界名>/` 里：`claims.jsonl`、`golems.jsonl`、`villages.jsonl`（中心挪动、铁傀儡进出名额）、`probe.jsonl`、`tests.jsonl` 每行一个 JSON；`results.json` 是测试村每段的结果，`hamlet.json` 是小村（T12、T13）每段的结果，`ifd.json` 记 `/ifd back` 回去的位置和 `/ifd t_long` 开没开。指令和旧行为包的对照见 `docs/command-map.md`。
 

@@ -37,6 +37,20 @@ struct CenterBed {
     std::optional<BlockPos> villageCenter;   // centre block of that villager's village (box centre, floored)
 };
 
+// A minecart with hopper: where it is and what it holds (R1's cart pits, 12-05).
+struct CartInfo {
+    Vec3          pos;
+    ContainerInfo box; // box.size < 0: the contents could not be read
+};
+
+// An item entity: what it is and how many (R1 counts what each pit's golems dropped, 12-05 second trial).
+struct Drop {
+    std::int64_t id = 0;
+    Vec3         pos;
+    std::string  type; // "minecraft:iron_ingot"
+    int          count = 0;
+};
+
 struct VillageGolems {
     RealBox                   bounds;
     std::vector<std::int64_t> golems; // the village's golem list: the golem places in use
@@ -54,8 +68,10 @@ public:
     [[nodiscard]] virtual std::string         block(BlockPos const& p) const = 0; // "minecraft:bed"; empty when not loaded
     [[nodiscard]] virtual std::vector<BlockPos> containers(BlockBox const& box) const = 0; // chests, barrels, hoppers
     [[nodiscard]] virtual std::optional<ContainerInfo> container(BlockPos const& p) const = 0;
-    // What each minecart with hopper within radius of center holds (R1's cart pits, 12-05); read only.
-    [[nodiscard]] virtual std::vector<ContainerInfo> carts(Vec3 const& center, double radius) const = 0;
+    // Each minecart with hopper within radius of center: where it is and what it holds (R1's cart pits, 12-05); read only.
+    [[nodiscard]] virtual std::vector<CartInfo> carts(Vec3 const& center, double radius) const = 0;
+    // Item entities within radius of center, with their stack (R1, 12-05 second trial); read only.
+    [[nodiscard]] virtual std::vector<Drop> drops(Vec3 const& center, double radius) const = 0;
     [[nodiscard]] virtual std::vector<EntityRef>
                  entities(std::string_view type, Vec3 const& center, double radius) const = 0;
     virtual void remove(std::int64_t id)                                       = 0; // gone without dying or dropping
@@ -80,7 +96,7 @@ public:
     void onGolemSpawn(std::int64_t id, Vec3 const& pos);
     void onGolemDie(std::int64_t id, std::string const& cause);
     void onCatSpawn(Vec3 const& pos);
-    void onItemSpawn(Vec3 const& pos);
+    void onItemSpawn(Drop const& item); // a new item entity near R1
     void onTick(); // every server tick
 
     static constexpr int kPits = 8; // R1 pits (A..H, G and H added 12-05); checked against the site data in IfdLogic.cpp
@@ -92,9 +108,10 @@ public:
 
 private:
     struct Tag {
-        std::string                  where; // main, R1A..R1E, "R3 3×3", "R3 4×4", T
+        std::string                  where; // main, R1A..R1H, "R3 3×3", "R3 4×4", T
         std::optional<std::uint64_t> t;
         std::optional<int>           seg;
+        bool                         dropped = false; // R1: put in by r1_drop (12-05 second trial)
     };
     struct Cfg {
         std::string                  id;
@@ -141,14 +158,23 @@ private:
     void r3Drop(std::optional<Vec3> src);
     void r3Report(bool timeout);
     void r3Status();
-    void trackSummoned(Vec3 const& at, std::string const& where);
+    // Tags the golems just summoned at `at` (feet at or above minY, never one already counted dead); returns how many.
+    int  trackSummoned(Vec3 const& at, std::string const& where, double minY = -1e9, bool dropped = false);
+    bool r1Alive(int pit); // a golem r1_drop put in this pit is still there (stale tags are dropped)
 
     // A village the sites lay out (the test village, the small village of 12-05): villager pods, beds with the centre bed
     // first. Putting villagers in, taking them out and reading the centre bed work the same for both.
     struct Layout; // defined in IfdLogic.cpp
     struct Fill {
-        bool filling = false;
-        int  gen     = 0; // bumped to drop villagers still waiting to be placed
+        bool                  filling = false;
+        int                   gen     = 0;     // bumped to drop villagers still waiting to be placed
+        std::vector<int>      todo;            // pods still to fill, in order (12-05 second trial: one at a time)
+        bool                  bedsDue = false; // the beds and the first villager's brewing stand are still to go down
+        int                   first   = -1;    // the pod of the villager put in first (gets its brewing stand with the beds)
+        int                   target  = 0;     // how many villagers the fill was asked for
+        int                   failed  = 0;     // summons that failed
+        bool                  away    = false; // "went away, stopped" said; waiting for the player to come back
+        std::function<void()> then;
     };
     static Layout const& testLayout();
     static Layout const& smallLayout();
@@ -164,6 +190,7 @@ private:
     std::string tLabel() const;
     void        removeVillagers(int n);
     void        tFill(int n, std::optional<Vec3> src);
+    void        fillStep(Layout const& v, Fill& f, int gen); // 12-05 second trial: one villager, or wait for the player
     void        tWork();
     Segment     newSeg(std::string label);
     void        loadResults();
@@ -243,6 +270,10 @@ private:
     void       hMaps(std::optional<Vec3> src);
     FloorStats hFloorReport(int* segments) const; // every T13 segment so far plus the running one
 
+    // R5: lightning rods one gap at a time (12-05 second trial)
+    void r5Rod(std::optional<Vec3> src);
+    void r5Read(int step, int gen);
+
     // T8: how far a golem must go before it stops taking a golem place (12-03)
     void t8Start(std::optional<Vec3> src);
     void t8Capture(std::int64_t id, Vec3 const& at);
@@ -260,6 +291,11 @@ private:
     bool                                    mBoardReady = false;
 
     int                                     mR1Died[kPits]{};
+    int                                     mR1Dropped[kPits]{}; // 12-05 second trial: put in by r1_drop
+    int                                     mR1Extra[kPits]{};   // died here but not put in by r1_drop
+    int                                     mR1Again[kPits]{};   // a death reported again for a golem already counted
+    int                                     mR1DropIron[kPits]{}, mR1DropPoppy[kPits]{}; // in the item entities that appeared
+    std::unordered_map<std::int64_t, int>   mR1Dead; // golem -> pit, counted once
     std::vector<double>                     mR1Kt[kPits];
     std::vector<double>                     mR1Items[kPits];
     std::uint64_t                           mR1LastDeath = 0;
@@ -342,6 +378,13 @@ private:
         std::uint64_t dwellAt    = 0;     // tick the wait at the far end began (0: not there yet)
     };
     std::optional<T8> mT8;
+
+    struct R5 {
+        int  next = 0;     // which gap goes next (index into data::kR5Gaps)
+        bool busy = false; // a strike is under way
+        int  gen  = 0;
+    };
+    R5 mR5;
     void              t8Record(T8 const& s, bool left, int step, std::optional<double> boxDist, char const* result);
 
     struct R7 {

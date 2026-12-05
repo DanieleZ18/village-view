@@ -337,7 +337,8 @@ inline constexpr std::string_view kR1Build[] = {
     R"c(summon hopper_minecart 3001.5 283 -0.5)c",
     R"c(summon hopper_minecart 3001.5 283 0.5)c",
     R"c(summon hopper_minecart 3001.5 283 1.5)c",
-    R"c(setblock 3000 285 0 lava)c",
+    R"c(fill 2999 285 -1 3001 285 1 crimson_standing_sign ["ground_sign_direction"=0])c",
+    R"c(fill 2999 286 -1 3001 286 1 lava)c",
     R"c(fill 3008 280 -4 3016 289 4 air)c",
     R"c(fill 3009 286 -3 3015 286 3 stone_bricks)c",
     R"c(fill 3011 286 -1 3013 286 1 air)c",
@@ -559,7 +560,8 @@ inline constexpr std::string_view kR1Build[] = {
     R"c(setblock 3060 283 1 rail ["rail_direction"=1])c",
     R"c(setblock 3061 283 1 golden_rail ["rail_direction"=1,"rail_data_bit"=true])c",
     R"c(summon hopper_minecart 3059.5 283 -0.5)c",
-    R"c(setblock 3060 285 0 lava)c",
+    R"c(fill 3059 285 -1 3061 285 1 crimson_standing_sign ["ground_sign_direction"=0])c",
+    R"c(fill 3059 286 -1 3061 286 1 lava)c",
     R"c(fill 3068 280 -4 3076 289 4 air)c",
     R"c(fill 3069 286 -3 3075 286 3 stone_bricks)c",
     R"c(fill 3071 286 -1 3073 286 1 air)c",
@@ -793,6 +795,70 @@ inline constexpr std::string_view kR4Clear[] = {
     R"c(fill 2991 285 231 3033 295 249 air)c",
 };
 
+inline constexpr Pos kR5Cell = {3015, 287, 240};   // 闪电格里村民的脚
+inline constexpr int kR5Gaps[] = {6, 4, 2, 0};   // 离闪电格北边玻璃隔几格，从远到近
+inline constexpr Pos kR5Rods[] = {{3015, 287, 232}, {3015, 287, 234}, {3015, 287, 236}, {3015, 287, 238}};   // 避雷针那格，和 kR5Gaps 同序
+inline constexpr std::string_view kR5Swap[] = {
+    R"c(kill @e[type=villager_v2,x=3015,y=287,z=240,dx=0,dy=1,dz=0])c",
+    R"c(kill @e[type=witch,x=3015,y=287,z=240,dx=0,dy=1,dz=0])c",
+    R"c(summon villager 3015 287 240 0 0 minecraft:spawn_cleric)c",
+};
+
+inline constexpr std::string_view kR5Rod0[] = {
+    R"c(setblock 3015 287 232 lightning_rod ["facing_direction"=1])c",
+};
+
+inline constexpr std::string_view kR5Rod1[] = {
+    R"c(setblock 3015 287 234 lightning_rod ["facing_direction"=1])c",
+};
+
+inline constexpr std::string_view kR5Rod2[] = {
+    R"c(setblock 3015 287 236 lightning_rod ["facing_direction"=1])c",
+};
+
+inline constexpr std::string_view kR5Rod3[] = {
+    R"c(setblock 3015 287 238 lightning_rod ["facing_direction"=1])c",
+};
+
+inline constexpr std::span<std::string_view const> kR5Rod[] = {kR5Rod0, kR5Rod1, kR5Rod2, kR5Rod3};   // 和 kR5Gaps 同序
+inline constexpr std::string_view kR5Bolt0[] = {
+    R"c(summon lightning_bolt 3015 288 232)c",
+};
+
+inline constexpr std::string_view kR5Bolt1[] = {
+    R"c(summon lightning_bolt 3015 288 234)c",
+};
+
+inline constexpr std::string_view kR5Bolt2[] = {
+    R"c(summon lightning_bolt 3015 288 236)c",
+};
+
+inline constexpr std::string_view kR5Bolt3[] = {
+    R"c(summon lightning_bolt 3015 288 238)c",
+};
+
+inline constexpr std::span<std::string_view const> kR5Bolt[] = {kR5Bolt0, kR5Bolt1, kR5Bolt2, kR5Bolt3};   // 和 kR5Gaps 同序
+inline constexpr std::string_view kR5Unrod0[] = {
+    R"c(setblock 3015 287 232 air)c",
+    R"c(fill 3014 287 231 3016 287 233 air replace fire)c",
+};
+
+inline constexpr std::string_view kR5Unrod1[] = {
+    R"c(setblock 3015 287 234 air)c",
+    R"c(fill 3014 287 233 3016 287 235 air replace fire)c",
+};
+
+inline constexpr std::string_view kR5Unrod2[] = {
+    R"c(setblock 3015 287 236 air)c",
+    R"c(fill 3014 287 235 3016 287 237 air replace fire)c",
+};
+
+inline constexpr std::string_view kR5Unrod3[] = {
+    R"c(setblock 3015 287 238 air)c",
+    R"c(fill 3014 287 237 3016 287 239 air replace fire)c",
+};
+
+inline constexpr std::span<std::string_view const> kR5Unrod[] = {kR5Unrod0, kR5Unrod1, kR5Unrod2, kR5Unrod3};   // 和 kR5Gaps 同序
 inline constexpr std::string_view kT8Build[] = {
     R"c(fill 3011 286 -163 3170 288 -157 air)c",
     R"c(fill 3011 286 -163 3170 286 -157 glass)c",

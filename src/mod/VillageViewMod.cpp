@@ -64,6 +64,7 @@ bool VillageViewMod::enable() {
         [this](ll::event::command::ServerCommandRegisterEvent&) {
             vv::registerServerCommands(*mSink, *mView);
             mIfd->registerCommands();
+            mGolems->restart(); // a world is starting: ids seen in the last one mean nothing here
         }
     );
     return true;

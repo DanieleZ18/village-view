@@ -1,11 +1,17 @@
 #include "game/Commands.h"
 
+#include <algorithm>
 #include <cmath>
 #include <limits>
+#include <optional>
+#include <vector>
 #include <string>
 
 #include "ll/api/command/CommandHandle.h"
 #include "ll/api/command/CommandRegistrar.h"
+#include "ll/api/command/runtime/ParamKind.h"
+#include "ll/api/command/runtime/RuntimeCommand.h"
+#include "ll/api/command/runtime/RuntimeOverload.h"
 #include "ll/api/service/Bedrock.h"
 
 #include "mc/legacy/ActorUniqueID.h"
@@ -187,140 +193,146 @@ void runProbe(::CommandOrigin const& origin, ::CommandOutput& output, JsonlSink&
 
 } // namespace
 
-struct SimParams {
-    int distance = 4;
+namespace {
+
+// Game speed (12-04): the game's own simulation time scale, so that long tests need less waiting. The rules of a tick are
+// not touched; only how many ticks run per second.
+void runSetting(std::string const& name, std::optional<int> a, std::optional<int> b, VillageView& view, ::CommandOrigin const& origin,
+                ::CommandOutput& output) {
+    if (name == "sim") {
+        if (!a) return output.error("{}", "[village-view] 要写模拟距离，比如 vv sim 4");
+        if (*a < 4 || *a > 12) return output.error("{}", "[village-view] 模拟距离要 4～12");
+        view.setSimDistance(*a);
+        output.success("[village-view] 模拟距离 {}，激活范围是盒子外 {} 格", *a, *a * 8);
+        return;
+    }
+    if (origin.getPermissionsLevel() < CommandPermissionLevel::GameDirectors) { // changes the whole game: operators only
+        return output.error("{}", "[village-view] 要管理员权限");
+    }
+    auto mc = ll::service::getMinecraft(false);
+    if (name == "speed") {
+        if (!a) return output.error("{}", "[village-view] 要写倍数，比如 vv speed 10");
+        if (*a < 1 || *a > 100) return output.error("{}", "[village-view] 倍数要 1～100");
+        if (!mc) return output.error("{}", "[village-view] 读不到游戏");
+        mc->setSimTimeScale(static_cast<float>(*a));
+        view.setSpeed(*a);
+        view.setSkipTicks(0);
+        output.success("[village-view] 游戏速度 ×{}", *a);
+        return;
+    }
+    // skip: fast-forward so many minutes of game time at so many times the speed, then back to 1 by itself.
+    if (!a || !b) return output.error("{}", "[village-view] 要写分钟数和倍数，比如 vv skip 60 10");
+    if (*a < 1 || *a > 600 || *b < 2 || *b > 100) return output.error("{}", "[village-view] 分钟数要 1～600，倍数要 2～100");
+    if (!mc) return output.error("{}", "[village-view] 读不到游戏");
+    mc->setSimTimeScale(static_cast<float>(*b));
+    view.setSpeed(*b);
+    view.setSkipTicks(static_cast<std::uint64_t>(*a) * 1200);
+    output.success("[village-view] 快进 {} 分钟（×{}）", *a, *b);
+}
+
+struct Toggle {
+    char const* name;
+    char const* label;
+};
+constexpr Toggle kToggles[] = {
+    {"box",    "村庄盒子(绿)+中心白线"},
+    {"spawn",  "刷铁范围(橙)"        },
+    {"active", "激活范围(蓝)"        },
+    {"grid",   "能刷的格子(星点)"    },
+    {"golems", "铁傀儡落点(红)"      },
+    {"bar",    "状态栏"              },
 };
 
-struct SpeedParams {
-    int times = 1;
-};
+void runName(std::string const& name, JsonlSink& sink, VillageView& view, ::CommandOrigin const& origin, ::CommandOutput& output) {
+    if (name == "probe") return runProbe(origin, output, sink);
+    if (name == "start") {
+        view.setEnabled(true);
+        return output.success("{}", "[village-view] 显示已打开");
+    }
+    if (name == "stop") {
+        view.setEnabled(false);
+        return output.success("{}", "[village-view] 显示已关闭");
+    }
+    if (name == "rescan") {
+        view.markDirty();
+        return output.success("{}", "[village-view] 已重算");
+    }
+    if (name == "center" || name == "auto") return output.success("{}", "[village-view] 中心是游戏里读到的，不用指定");
+    if (name == "clear") return output.success("[village-view] 已清空铁傀儡落点 {} 个", view.clearGolems());
+    for (auto const& t : kToggles) {
+        if (name != t.name) continue;
+        auto on = view.toggle(t.name);
+        return output.success("[village-view] {}：{}", t.label, on && *on ? "开" : "关");
+    }
+    if (name == "all") {
+        view.setAll(true);
+        return output.success("{}", "[village-view] 全部打开");
+    }
+    if (name == "off") {
+        view.setAll(false);
+        return output.success("{}", "[village-view] 全部关闭");
+    }
+    if (name == "info") {
+        auto* entity = origin.getEntity();
+        if (!entity || !entity->isPlayer()) return output.error("{}", "[village-view] 要由玩家输");
+        for (auto const& line : view.info(*static_cast<::Player*>(entity))) output.success("{}", line);
+        return;
+    }
+    output.error("[village-view] 不认识：{}", name);
+}
 
-struct SkipParams {
-    int minutes = 60;
-    int times   = 10;
-};
+// The enum value the player picked; the name is matched against the list again, the index is only a fallback.
+std::string enumName(ll::command::RuntimeCommand const& self, char const* param, std::vector<std::string> const& names) {
+    auto const& p = self[param];
+    if (!p.hold(ll::command::ParamKind::Enum)) return {};
+    auto const& e = p.get<ll::command::ParamKind::Enum>();
+    if (std::find(names.begin(), names.end(), e.name) != names.end()) return e.name;
+    return e.index < names.size() ? names[e.index] : e.name;
+}
+
+std::optional<int> intParam(ll::command::RuntimeCommand const& self, char const* param) {
+    auto const& p = self[param];
+    if (!p.hold(ll::command::ParamKind::Int)) return std::nullopt;
+    return p.get<ll::command::ParamKind::Int>();
+}
+
+void addEnum(ll::command::CommandRegistrar& registrar, char const* enumName, std::vector<std::string> const& names) {
+    std::vector<std::pair<std::string, std::uint64_t>> values;
+    for (auto const& n : names) values.emplace_back(n, values.size());
+    registrar.tryRegisterRuntimeEnum(enumName, values); // already there (another world this session): same values
+}
+
+} // namespace
 
 void registerServerCommands(JsonlSink& sink, VillageView& view) {
-    auto& command = ll::command::CommandRegistrar::getInstance(false)
-                        .getOrCreateCommand("vv", "village-view", CommandPermissionLevel::Any);
-    command.overload().text("probe").execute([&sink](::CommandOrigin const& origin, ::CommandOutput& output) {
-        runProbe(origin, output, sink);
-    });
+    auto& registrar = ll::command::CommandRegistrar::getInstance(false);
+    auto& command   = registrar.getOrCreateCommand("vv", "village-view", CommandPermissionLevel::Any);
 
-    command.overload().text("start").execute([&view](::CommandOrigin const&, ::CommandOutput& output) {
-        view.setEnabled(true);
-        output.success("{}", "[village-view] 显示已打开");
-    });
-    command.overload().text("stop").execute([&view](::CommandOrigin const&, ::CommandOutput& output) {
-        view.setEnabled(false);
-        output.success("{}", "[village-view] 显示已关闭");
-    });
-    command.overload().text("rescan").execute([&view](::CommandOrigin const&, ::CommandOutput& output) {
-        view.markDirty();
-        output.success("{}", "[village-view] 已重算");
-    });
-    for (auto name : {"center", "auto"}) {
-        command.overload().text(name).execute([](::CommandOrigin const&, ::CommandOutput& output) {
-            output.success("{}", "[village-view] 中心是游戏里读到的，不用指定");
+    // 12-05 second trial: one overload per word made the client list every line whatever was typed. Two enum parameters
+    // instead, like /gamerule's: the client offers only the words that start with what is typed. The three that take
+    // numbers (sim, speed, skip) are their own enum, followed by the numbers.
+    static std::vector<std::string> const names{"probe", "start", "stop", "rescan", "center", "auto", "clear", "box", "spawn",
+                                                "active", "grid", "golems", "bar", "all", "off", "info"};
+    static std::vector<std::string> const settings{"sim", "speed", "skip"};
+    addEnum(registrar, "VvName", names);
+    addEnum(registrar, "VvSetting", settings);
+    command.runtimeOverload()
+        .required("name", ll::command::ParamKind::Enum, "VvName")
+        .execute([&sink, &view](::CommandOrigin const& origin, ::CommandOutput& output, ll::command::RuntimeCommand const& self) {
+            runName(enumName(self, "name", names), sink, view, origin, output);
         });
-    }
-    command.overload().text("clear").execute([&view](::CommandOrigin const&, ::CommandOutput& output) {
-        output.success("[village-view] 已清空铁傀儡落点 {} 个", view.clearGolems());
-    });
-
-    struct Toggle {
-        char const* name;
-        char const* label;
-    };
-    static constexpr Toggle toggles[] = {
-        {"box",    "村庄盒子(绿)+中心白线"},
-        {"spawn",  "刷铁范围(橙)"        },
-        {"active", "激活范围(蓝)"        },
-        {"grid",   "能刷的格子(星点)"    },
-        {"golems", "铁傀儡落点(红)"      },
-        {"bar",    "状态栏"              },
-    };
-    for (auto const& t : toggles) {
-        command.overload().text(t.name).execute([&view, t](::CommandOrigin const&, ::CommandOutput& output) {
-            auto on = view.toggle(t.name);
-            output.success("[village-view] {}：{}", t.label, on && *on ? "开" : "关");
+    command.runtimeOverload()
+        .required("setting", ll::command::ParamKind::Enum, "VvSetting")
+        .required("number", ll::command::ParamKind::Int)
+        .optional("times", ll::command::ParamKind::Int)
+        .execute([&view](::CommandOrigin const& origin, ::CommandOutput& output, ll::command::RuntimeCommand const& self) {
+            runSetting(enumName(self, "setting", settings), intParam(self, "number"), intParam(self, "times"), view, origin, output);
         });
-    }
-    command.overload().text("all").execute([&view](::CommandOrigin const&, ::CommandOutput& output) {
-        view.setAll(true);
-        output.success("{}", "[village-view] 全部打开");
-    });
-    command.overload().text("off").execute([&view](::CommandOrigin const&, ::CommandOutput& output) {
-        view.setAll(false);
-        output.success("{}", "[village-view] 全部关闭");
-    });
-    command.overload<SimParams>().text("sim").required("distance").execute(
-        [&view](::CommandOrigin const&, ::CommandOutput& output, SimParams const& p) {
-            if (p.distance < 4 || p.distance > 12) {
-                output.error("{}", "[village-view] 模拟距离要 4～12");
-                return;
-            }
-            view.setSimDistance(p.distance);
-            output.success("[village-view] 模拟距离 {}，激活范围是盒子外 {} 格", p.distance, p.distance * 8);
-        }
-    );
-    command.overload().text("info").execute([&view](::CommandOrigin const& origin, ::CommandOutput& output) {
-        auto* entity = origin.getEntity();
-        if (!entity || !entity->isPlayer()) {
-            output.error("{}", "[village-view] 要由玩家输");
-            return;
-        }
-        for (auto const& line : view.info(*static_cast<::Player*>(entity))) output.success("{}", line);
-    });
 
-    // Game speed (12-04): the game's own simulation time scale, so that long tests need less waiting. The rules of a
-    // tick are not touched; only how many ticks run per second. A new world always starts at 1.
+    // A new world always starts at 1.
     view.setSpeed(1);
     view.setSkipTicks(0);
     if (auto mc = ll::service::getMinecraft(false)) mc->setSimTimeScale(1.0f);
-    command.overload<SpeedParams>().text("speed").required("times").execute(
-        [&view](::CommandOrigin const& origin, ::CommandOutput& output, SpeedParams const& p) {
-            if (origin.getPermissionsLevel() < CommandPermissionLevel::GameDirectors) { // changes the whole game: operators only
-                output.error("{}", "[village-view] 要管理员权限");
-                return;
-            }
-            if (p.times < 1 || p.times > 100) {
-                output.error("{}", "[village-view] 倍数要 1～100");
-                return;
-            }
-            auto mc = ll::service::getMinecraft(false);
-            if (!mc) {
-                output.error("{}", "[village-view] 读不到游戏");
-                return;
-            }
-            mc->setSimTimeScale(static_cast<float>(p.times));
-            view.setSpeed(p.times);
-            view.setSkipTicks(0);
-            output.success("[village-view] 游戏速度 ×{}", p.times);
-        }
-    );
-    // Fast-forward so many minutes of game time at so many times the speed, then back to 1 by itself.
-    command.overload<SkipParams>().text("skip").required("minutes").required("times").execute(
-        [&view](::CommandOrigin const& origin, ::CommandOutput& output, SkipParams const& p) {
-            if (origin.getPermissionsLevel() < CommandPermissionLevel::GameDirectors) { // changes the whole game: operators only
-                output.error("{}", "[village-view] 要管理员权限");
-                return;
-            }
-            if (p.minutes < 1 || p.minutes > 600 || p.times < 2 || p.times > 100) {
-                output.error("{}", "[village-view] 分钟数要 1～600，倍数要 2～100");
-                return;
-            }
-            auto mc = ll::service::getMinecraft(false);
-            if (!mc) {
-                output.error("{}", "[village-view] 读不到游戏");
-                return;
-            }
-            mc->setSimTimeScale(static_cast<float>(p.times));
-            view.setSpeed(p.times);
-            view.setSkipTicks(static_cast<std::uint64_t>(p.minutes) * 1200);
-            output.success("[village-view] 快进 {} 分钟（×{}）", p.minutes, p.times);
-        }
-    );
 }
 
 } // namespace vv

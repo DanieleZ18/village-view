@@ -32,12 +32,14 @@ constexpr std::uint64_t SETTLE = 10 * 20, FIRST_WAIT = 25 * 60 * 20, FIRE_GIVEUP
 constexpr int           SHIFTS[] = {0, 10000};
 constexpr int           LEAD     = 300; // ticks before a work shift starts
 
-char const* const PIT_LABEL[] = {"下半砖", "整块石砖", "打开的栅栏门", "营火（不放岩浆）", "岩浆块（不放岩浆）", "灵魂营火（不放岩浆）",
-                                  "整块石砖（滑动矿车）", "岩浆块（不放岩浆，滑动矿车）"};
-static_assert(std::size(data::kR1Pits) == Sites::kPits && std::size(PIT_LABEL) == Sites::kPits);
+// 12-05 second trial: B and G hold the lava on signs (lava one layer up), no longer straight on stone bricks.
+char const* const PIT_LABEL[] = {"下半砖", "告示牌托岩浆", "打开的栅栏门", "营火（不放岩浆）", "岩浆块（不放岩浆）", "灵魂营火（不放岩浆）",
+                                  "告示牌托岩浆（滑动矿车）", "岩浆块（不放岩浆，滑动矿车）"};
+char const* const PIT_SHORT[] = {"下半砖", "告示牌", "栅栏门", "营火", "岩浆块", "灵魂营火", "告示牌滑动矿车", "岩浆块滑动矿车"};
+static_assert(std::size(data::kR1Pits) == Sites::kPits && std::size(PIT_LABEL) == Sites::kPits && std::size(PIT_SHORT) == Sites::kPits);
 
 // 12-05 evening: R1's two slide pits (G, H), as said in chat; a cart standing still this long counts as stopped.
-std::string const       SLIDE_NAME[] = {"石砖滑动矿车坑", "岩浆块滑动矿车坑"};
+std::string const       SLIDE_NAME[] = {"告示牌滑动矿车坑", "岩浆块滑动矿车坑"};
 constexpr std::uint64_t R1_STOPPED   = 5 * 20;
 
 bool in(double v, double lo, double hi) { return v >= lo && v < hi; }
@@ -188,7 +190,7 @@ std::vector<std::string> const& Sites::names() {
             "t_wet",     "t_lava",    "t_fire",     "t_auto_a",    "t_auto_b",   "t_auto_c",   "t_auto_stop",
             "t_maps",    "t_forget",  "go_r4",      "r4_build",    "r4_clear",   "go_t8",      "t8_build",
             "t8_start",  "t8_stop",   "t8_clear",   "go_r7",       "r7_build",   "r7_fire",    "r7_wet",
-            "r7_dry",    "r7_drop",   "r7_check",   "r7_kick",     "r7_clear",   "t_blocks",
+            "r7_dry",    "r7_drop",   "r7_check",   "r7_kick",     "r7_clear",   "t_blocks",   "r5_rod",
             "t_soul",    "t_long",    "go_t10",     "t10_read",    "t10_clear",
             // small village (12-05)
             "go_h",      "go_h_top",  "h_build",    "h_v10",       "h_work",     "h_read",     "h_auto_a",
@@ -352,86 +354,133 @@ void Sites::board(bool force) {
     }
 }
 
-// ---------- R1: one golem into each of the five pits ----------
+// ---------- R1: one golem into each of the eight pits ----------
 
 void Sites::r1Reset() {
     for (int i = 0; i < kPits; ++i) {
-        mR1Died[i] = 0;
+        mR1Died[i] = mR1Dropped[i] = mR1Extra[i] = mR1Again[i] = mR1DropIron[i] = mR1DropPoppy[i] = 0;
         mR1Kt[i].clear();
         mR1Items[i].clear();
     }
+    mR1Dead.clear();
 }
 
-void Sites::trackSummoned(Vec3 const& at, std::string const& whereTag) {
+int Sites::trackSummoned(Vec3 const& at, std::string const& whereTag, double minY, bool dropped) {
+    int n = 0;
     for (auto const& e : mW.entities(GOLEM, at, 2.0)) {
-        if (!mTags.contains(e.id)) mTags[e.id] = {whereTag, now(), std::nullopt};
+        if (e.pos.y < minY || mTags.contains(e.id) || mR1Dead.contains(e.id)) continue;
+        mTags[e.id] = {whereTag, now(), std::nullopt, dropped};
+        ++n;
     }
+    return n;
+}
+
+// 12-05 second trial: the slow pits (magma 50 s) still had the last round's golem when the next r1_drop came. A pit whose
+// golem is still in it gets none this round (said), so each pit's golems die one at a time and are timed alone.
+bool Sites::r1Alive(int pit) {
+    auto const& p    = data::kR1Pits[pit];
+    auto        here = mW.entities(GOLEM, {p.x + 0.5, static_cast<double>(P), data::kR1Z + 0.5}, 4.0);
+    auto        tag  = std::string("R1") + p.key;
+    bool        any  = false;
+    for (auto it = mTags.begin(); it != mTags.end();) {
+        if (it->second.where != tag) {
+            ++it;
+            continue;
+        }
+        bool there = std::any_of(here.begin(), here.end(), [&](auto const& e) { return e.id == it->first; });
+        if (!there) { // gone without a death being reported: not waited for
+            it = mTags.erase(it);
+            continue;
+        }
+        any = true;
+        ++it;
+    }
+    return any;
 }
 
 void Sites::r1Drop(std::optional<Vec3> src) {
     if (!near(where(src), "r1")) return say("人不在 R1 旁边，先输 go_r1");
+    std::vector<std::string> waiting;
+    int                      dropped = 0;
     for (int i = 0; i < kPits; ++i) {
         auto const& pit = data::kR1Pits[i];
-        Vec3        at{pit.x + 0.5, static_cast<double>(P + 1), 0.5};
+        if (r1Alive(i)) {
+            waiting.push_back(PIT_SHORT[i]);
+            continue;
+        }
+        Vec3 at{pit.x + 0.5, static_cast<double>(P + 1), data::kR1Z + 0.5};
         if (!mW.run(std::format("summon iron_golem {} {} {}", at.x, at.y, at.z))) {
             say(std::format("{}：召唤失败", PIT_LABEL[i]));
             continue;
         }
-        trackSummoned(at, std::string("R1") + pit.key);
+        // Only the one just summoned (feet at the summon height), never a golem already lying dead in the pit.
+        if (trackSummoned(at, std::string("R1") + pit.key, P + 0.5, true) > 0) ++mR1Dropped[i];
+        ++dropped;
     }
-    say("八个坑各丢了一只，都死了再丢，丢够 5 轮输 r1_check");
+    if (waiting.empty()) return say("八个坑各丢了一只，都死了再丢，丢够 5 轮输 r1_check");
+    say(std::format("丢了 {} 只，{}上一只还没死，这次没丢", dropped, join(waiting, "、")));
+    say("都死了再丢，每个坑丢够 5 只输 r1_check");
 }
 
 void Sites::r1Check() {
-    std::vector<std::string> out;
+    say("R1 结果");
+    nlohmann::json rec{{"kind", "r1"}, {"pits", nlohmann::json::array()}, {"day", mW.today()}, {"at", mW.clock()}};
     for (int i = 0; i < kPits; ++i) {
         auto const&           pit = data::kR1Pits[i];
         std::vector<BlockPos> locs{
             {pit.x, pit.chestY, data::kR1Z}
         };
         for (int dx = -1; dx <= 1; ++dx) {
-            for (int dz = -1; dz <= 1; ++dz) locs.push_back({pit.x + dx, pit.chestY + 1, dz});
+            for (int dz = -1; dz <= 1; ++dz) locs.push_back({pit.x + dx, pit.chestY + 1, data::kR1Z + dz});
         }
         std::vector<ContainerRow> rows;
         for (auto const& l : locs) {
             if (auto r = mW.container(l)) rows.push_back({l, *r});
         }
-        auto s = sumContainers(rows);
-        // 12-05: the stone brick and magma pits have rails and minecarts with hopper under the layer that holds the golem.
-        // What is still in the carts (the hoppers under them did not pull it out) is counted too and said apart.
+        auto s        = sumContainers(rows);
+        int  boxIron  = s.iron;
+        bool cartPit  = data::kR1CartPits.find(pit.key) != std::string_view::npos;
+        bool slidePit = data::kR1SlidePits.find(pit.key) != std::string_view::npos;
+        nlohmann::json pj{{"pit", std::string(1, pit.key)}, {"label", PIT_LABEL[i]}};
+        // 12-05: the cart pits have rails and minecarts with hopper under the layer that holds the golem; what is still in
+        // the carts counts too. 12-05 second trial: every cart is listed with where it stands (one pit read 75 iron from
+        // four golems: is it one cart, or several, or one from somewhere else).
         std::string cartInfo;
-        if (data::kR1CartPits.find(pit.key) != std::string_view::npos) {
-            auto carts   = mW.carts({pit.x + 0.5, static_cast<double>(data::kR1RailY), data::kR1Z + 0.5}, 2.0);
+        if (cartPit || slidePit) {
+            auto carts   = mW.carts({pit.x + 0.5, static_cast<double>(data::kR1RailY), data::kR1Z + 0.5}, slidePit ? 2.5 : 2.0);
             int  inCarts = 0, cartPoppy = 0, unknown = 0;
+            std::vector<std::string> each;
+            auto list = nlohmann::json::array();
             for (auto const& c : carts) {
-                if (c.size < 0) ++unknown;
-                inCarts   += c.iron;
-                cartPoppy += c.poppy;
+                if (c.box.size < 0) ++unknown;
+                inCarts   += c.box.iron;
+                cartPoppy += c.box.poppy;
+                each.push_back(std::format("({:.1f}, {:.1f}) 铁锭 {}", c.pos.x, c.pos.z, c.box.iron));
+                list.push_back({{"x", c.pos.x}, {"y", c.pos.y}, {"z", c.pos.z}, {"iron", c.box.iron}, {"poppy", c.box.poppy}, {"size", c.box.size}});
             }
             s.iron  += inCarts;
             s.poppy += cartPoppy;
-            cartInfo = std::format("，矿车 {} 辆、车里还有铁锭 {}{}", carts.size(), inCarts, unknown ? std::format("、{} 辆读不到", unknown) : "");
-        }
-        // 12-05 evening: G and H have no hoppers or chest; one minecart with hopper runs back and forth under the 3x3.
-        if (data::kR1SlidePits.find(pit.key) != std::string_view::npos) {
-            auto carts = mW.carts({pit.x + 0.5, static_cast<double>(data::kR1RailY), data::kR1Z + 0.5}, 2.5);
-            for (auto const& c : carts) {
-                s.iron  += c.iron;
-                s.poppy += c.poppy;
-            }
-            auto const& sw = mR1Slide[i];
-            if (carts.empty()) {
-                cartInfo = "，没找到滑动矿车";
-            } else if (carts.size() > 1) {
-                cartInfo = std::format("，滑动矿车有 {} 辆", carts.size());
-            } else if (carts[0].size < 0) {
-                cartInfo = "，滑动矿车读不到车里";
-            } else if (!sw.pos) {
-                cartInfo = "，滑动矿车 1 辆";
-            } else if (now() - sw.movedAt >= R1_STOPPED) {
-                cartInfo = std::format("，滑动矿车停着，{} 秒没动", (now() - sw.movedAt) / 20);
+            pj["carts"] = list;
+            if (cartPit) {
+                cartInfo = std::format("，矿车 {} 辆、车里还有铁锭 {}{}", carts.size(), inCarts, unknown ? std::format("、{} 辆读不到", unknown) : "");
             } else {
-                cartInfo = "，滑动矿车在跑";
+                auto const& sw = mR1Slide[i];
+                if (carts.empty()) {
+                    cartInfo = "，没找到滑动矿车";
+                } else if (carts.size() > 1) {
+                    cartInfo = std::format("，滑动矿车有 {} 辆：{}", carts.size(), join(each, "、"));
+                } else if (carts[0].box.size < 0) {
+                    cartInfo = "，滑动矿车读不到车里";
+                } else {
+                    auto at = std::format("，车在 ({:.1f}, {:.1f})", carts[0].pos.x, carts[0].pos.z);
+                    if (!sw.pos) {
+                        cartInfo = "，滑动矿车 1 辆" + at;
+                    } else if (now() - sw.movedAt >= R1_STOPPED) {
+                        cartInfo = std::format("，滑动矿车停着，{} 秒没动{}", (now() - sw.movedAt) / 20, at);
+                    } else {
+                        cartInfo = "，滑动矿车在跑" + at;
+                    }
+                }
             }
         }
         int  n   = mR1Died[i];
@@ -439,6 +488,14 @@ void Sites::r1Check() {
         auto const& kt = mR1Kt[i];
         auto kts = kt.empty() ? std::string()
                               : std::format("，平均 {} 秒死，最慢 {} 秒", avg(kt), *std::max_element(kt.begin(), kt.end()));
+        std::string who;
+        if (mR1Extra[i]) who += std::format("，其中 {} 只不是 r1_drop 丢的", mR1Extra[i]);
+        if (mR1Again[i]) who += std::format("，{} 只报了两次死，只算一次", mR1Again[i]);
+        int alive = 0;
+        for (auto const& [id, tag] : mTags) alive += tag.where == std::string("R1") + pit.key ? 1 : 0;
+        if (alive) who += std::format("，还有 {} 只没死", alive);
+        // What the golems dropped (item entities that appeared here) against what was collected: more collected than
+        // dropped means items were counted twice or came from somewhere else; less means some were lost.
         auto const& ys = mR1Items[i];
         std::string yInfo;
         if (!ys.empty()) {
@@ -452,9 +509,32 @@ void Sites::r1Check() {
                 P - 1
             );
         }
-        out.push_back(std::format("{}：死了 {} 只{}，铁锭 {}、虞美人 {}{}{}{}", PIT_LABEL[i], n, kts, s.iron, s.poppy, cartInfo, per, yInfo));
+        std::string dropInfo = std::format("；掉出来铁锭 {}、虞美人 {}", mR1DropIron[i], mR1DropPoppy[i]);
+        int lyingIron = 0;
+        for (auto const& d : mW.drops({pit.x + 0.5, static_cast<double>(P - 1), data::kR1Z + 0.5}, 2.5)) {
+            if (d.type == "minecraft:iron_ingot" && std::abs(d.pos.x - (pit.x + 0.5)) < 1.6 && std::abs(d.pos.z - (data::kR1Z + 0.5)) < 1.6) lyingIron += d.count;
+        }
+        if (lyingIron) dropInfo += std::format("，坑里还躺着铁锭 {}", lyingIron);
+        say(std::format(
+            "{}：丢了 {} 只，死了 {} 只{}{}，铁锭 {}、虞美人 {}{}{}{}{}",
+            PIT_LABEL[i],
+            mR1Dropped[i],
+            n,
+            kts,
+            who,
+            s.iron,
+            s.poppy,
+            cartInfo,
+            per,
+            yInfo,
+            dropInfo
+        ));
+        pj.update({{"dropped", mR1Dropped[i]}, {"died", n}, {"extra", mR1Extra[i]}, {"again", mR1Again[i]}, {"alive", alive},
+                   {"iron", s.iron}, {"poppy", s.poppy}, {"boxIron", boxIron}, {"dropIron", mR1DropIron[i]},
+                   {"dropPoppy", mR1DropPoppy[i]}, {"lyingIron", lyingIron}, {"items", ys.size()}, {"seconds", kt}});
+        rec["pits"].push_back(pj);
     }
-    say("R1 结果｜" + join(out, "｜"));
+    mW.append("tests", rec);
 }
 
 // ---------- R1 slide pits (12-05 evening): one minecart with hopper running an S through the 3x3 ----------
@@ -639,69 +719,81 @@ void Sites::fillVillagers(Layout const& v, Fill& f, int n, std::optional<Vec3> s
         return say(std::format("撤到 {} 个村民了，直接 {}", n, v.next));
     }
     if (have == n) return say(std::format("现在就是 {} 个村民", n));
-    std::vector<int> todo;
-    for (int i = 0; i < count && static_cast<int>(todo.size()) < n - have; ++i) {
-        if (!occ[i]) todo.push_back(i);
-    }
-    // 12-05 trial: typed by the test village and then flown off to the T8 stand, the far pods' chunks were not loaded, the
-    // brewing stand and the villager were not placed, and it still said all 30 were in. Now each placement checks that the
-    // player is still by the village, and the closing line says how many are in and how many are not.
     if (have > 0) placeBeds(v); // beds missing after an earlier fill was cut short
-    f.filling     = true;
-    int  gen      = ++f.gen;
-    auto missed   = std::make_shared<int>(0);
-    auto cmdName  = std::format("{}{}", v.fill, n);
-    std::uint64_t delay = 0;
-    auto done = [this, &v, &f, n, missed, cmdName, then] {
-        f.filling = false;
-        if (*missed == 0) {
-            say(std::format("{} 个村民放完了，输 {} 让他们上班", n, v.work));
-        } else {
-            say(std::format("{}现在 {} 个村民，{} 个没放上", v.place, villagersIn(v), *missed));
-            say(std::format("没放上是人不在{}旁边，回去再输 {} 补上", v.place, cmdName));
-        }
-        if (then) then();
-    };
-    auto here = [this, &v] { return near(mW.player(), v.zone); };
+    f.todo.clear();
+    for (int i = 0; i < count && static_cast<int>(f.todo.size()) < n - have; ++i) {
+        if (!occ[i]) f.todo.push_back(i);
+    }
+    f.filling = true;
+    f.target  = n;
+    f.failed  = 0;
+    f.away    = false;
+    f.bedsDue = false;
+    f.first   = -1;
+    f.then    = std::move(then);
+    int gen   = ++f.gen;
     if (have == 0) {
         // The first villager gets no workstation yet and only claims the centre bed (the centre is the first claimed POI);
         // the other beds and its brewing stand come 10 seconds later.
-        int first = todo.front();
-        todo.erase(todo.begin());
-        auto const& p = v.pods[first];
-        if (!cmd(std::format("summon villager {} {} {} 0 0 minecraft:spawn_cleric", p.x, v.podY, p.z))) ++*missed;
+        f.first = f.todo.front();
+        f.todo.erase(f.todo.begin());
+        auto const& p = v.pods[f.first];
+        if (!cmd(std::format("summon villager {} {} {} 0 0 minecraft:spawn_cleric", p.x, v.podY, p.z))) ++f.failed;
         say("先放 1 个村民认中心床，10 秒后放剩下的");
-        delay     = 200;
-        bool last = todo.empty();
-        after(delay, [this, &v, &f, gen, first, last, done, here, missed, cmdName] {
-            if (gen != f.gen) return;
-            if (!here()) { // without the beds the rest would have nothing to claim: stop here
-                ++f.gen;
-                f.filling = false;
-                return say(std::format("人走开了，床没放上，回{}旁边再输 {}", v.place, cmdName));
-            }
-            reportCenterBed(v);
-            placeBeds(v);
-            auto const& p = v.pods[first];
-            cmd(std::format("setblock {} {} {} brewing_stand", p.x, v.podY, p.wz));
-            if (last) done();
-        });
+        f.bedsDue = true;
+        after(200, [this, &v, &f, gen] { fillStep(v, f, gen); });
+        return;
     }
-    for (std::size_t k = 0; k < todo.size(); ++k) {
-        int  i    = todo[k];
-        bool last = k + 1 == todo.size();
-        after(delay + 100 * (k + 1), [this, &v, &f, gen, i, last, done, here, missed] {
-            if (gen != f.gen) return;
-            auto const& p = v.pods[i];
-            if (!here()) {
-                ++*missed;
-            } else {
-                cmd(std::format("setblock {} {} {} brewing_stand", p.x, v.podY, p.wz));
-                if (!cmd(std::format("summon villager {} {} {} 0 0 minecraft:spawn_cleric", p.x, v.podY, p.z))) ++*missed;
-            }
-            if (last) done();
-        });
+    after(100, [this, &v, &f, gen] { fillStep(v, f, gen); });
+}
+
+// 12-05 second trial: flown off mid-fill, the villagers left were skipped without a word and only counted at the end. Now
+// the fill stops the moment the player is away and says so, waits, says when it goes on, and skips none: one villager each
+// 5 seconds while the player is by the village.
+void Sites::fillStep(Layout const& v, Fill& f, int gen) {
+    if (gen != f.gen || !f.filling) return;
+    if (!near(mW.player(), v.zone)) {
+        if (!f.away) {
+            f.away = true;
+            say(std::format("人走远了，先停下，回{}旁边接着放", v.place));
+        }
+        after(20, [this, &v, &f, gen] { fillStep(v, f, gen); });
+        return;
     }
+    if (f.away) {
+        f.away = false;
+        say("回来了，接着放");
+    }
+    if (f.bedsDue) {
+        f.bedsDue = false;
+        reportCenterBed(v);
+        placeBeds(v);
+        auto const& p = v.pods[f.first];
+        cmd(std::format("setblock {} {} {} brewing_stand", p.x, v.podY, p.wz));
+    } else if (!f.todo.empty()) {
+        int i = f.todo.front();
+        f.todo.erase(f.todo.begin());
+        auto const& p = v.pods[i];
+        cmd(std::format("setblock {} {} {} brewing_stand", p.x, v.podY, p.wz));
+        if (!cmd(std::format("summon villager {} {} {} 0 0 minecraft:spawn_cleric", p.x, v.podY, p.z))) ++f.failed;
+    }
+    if (!f.todo.empty()) {
+        after(100, [this, &v, &f, gen] { fillStep(v, f, gen); });
+        return;
+    }
+    // All placed: read how many are in a second later and say it as it is.
+    after(20, [this, &v, &f, gen] {
+        if (gen != f.gen) return;
+        f.filling = false;
+        int in    = villagersIn(v);
+        if (in >= f.target) {
+            say(std::format("{} 个村民放完了，输 {} 让他们上班", f.target, v.work));
+        } else {
+            say(std::format("{}现在 {} 个村民，少了 {} 个", v.place, in, f.target - in));
+            say(std::format("再输 {}{} 补上", v.fill, f.target));
+        }
+        if (auto then = std::move(f.then)) then();
+    });
 }
 
 // Every bed but the centre bed, where none stands yet (setblock on a bed that is there would fail and say so).
@@ -2249,6 +2341,55 @@ void Sites::onGolemSpawn(std::int64_t id, Vec3 const& l) {
     }
 }
 
+// ---------- R5: lightning rods by the villager under the platform (12-05 second trial) ----------
+// The user could not find the rods: they were his to place with setblock. Now each r5_rod does one gap, farthest first:
+// a new villager in the lightning cell, the rod, a bolt summoned on its top, a reading of the cell 3 seconds later, the rod
+// taken away again. Only vanilla commands; the reading is what stands in the cell.
+
+namespace {
+std::string gapName(int gap) { return gap == 0 ? std::string("贴着") : std::format("隔 {} 格", gap); }
+constexpr std::uint64_t R5_SETTLE = 20, R5_READ = 3 * 20;
+} // namespace
+
+void Sites::r5Rod(std::optional<Vec3> src) {
+    if (!inZone(src, "r4")) return say("人不在场地旁边，先输 go_r4");
+    if (mR5.busy) return say("这一档还没读完，等它说完");
+    auto const& c = data::kR5Cell;
+    if (mW.block({c.x, c.y + 2, c.z}) != "minecraft:stone_bricks") return say("测试台还没搭，先输 r4_build");
+    int step = mR5.next;
+    int gen  = ++mR5.gen;
+    mR5.busy = true;
+    runQuiet(data::kR5Swap);
+    say(std::format("{}：换了新村民，1 秒后放避雷针、劈一下", gapName(data::kR5Gaps[step])));
+    after(R5_SETTLE, [this, step, gen] {
+        if (gen != mR5.gen) return;
+        for (auto c : data::kR5Rod[step]) cmd(std::string(c));
+        for (auto c : data::kR5Bolt[step]) cmd(std::string(c));
+        after(R5_READ, [this, step, gen] { r5Read(step, gen); });
+    });
+}
+
+void Sites::r5Read(int step, int gen) {
+    if (gen != mR5.gen) return;
+    auto const& c    = data::kR5Cell;
+    Vec3        feet{c.x + 0.5, static_cast<double>(c.y), c.z + 0.5};
+    auto        vill = mW.entities(VILLAGER, feet, 1.5).size();
+    auto        wit  = mW.entities("minecraft:witch", feet, 1.5).size();
+    int         gap  = data::kR5Gaps[step];
+    char const* result = wit ? "witch" : vill ? "villager" : "none";
+    say(wit ? std::format("{}：变成女巫了", gapName(gap))
+            : vill ? std::format("{}：还是村民", gapName(gap)) : std::format("{}：格子里没读到村民，也没读到女巫", gapName(gap)));
+    auto const& r = data::kR5Rods[step];
+    mW.append("tests", {{"kind", "r5"}, {"gap", gap}, {"rod", {r.x, r.y, r.z}}, {"villagers", vill}, {"witches", wit},
+                        {"result", result}, {"day", mW.today()}, {"at", mW.clock()}});
+    runQuiet(data::kR5Unrod[step]);
+    mR5.busy = false;
+    mR5.next = step + 1;
+    if (mR5.next < static_cast<int>(std::size(data::kR5Gaps))) return say(std::format("下一档{}，输 r5_rod", gapName(data::kR5Gaps[mR5.next])));
+    mR5.next = 0;
+    say("四档做完了");
+}
+
 // ---------- T8: how far a golem must go before it stops taking a golem place ----------
 
 void Sites::t8Start(std::optional<Vec3> src) {
@@ -2377,7 +2518,12 @@ void Sites::t8Second() {
 
 void Sites::onGolemDie(std::int64_t id, std::string const& cause) {
     auto it = mTags.find(id);
-    if (it == mTags.end()) return;
+    if (it == mTags.end()) {
+        // 12-05 second trial: two magma pits counted 4 deaths for 3 golems. A death reported again for an R1 golem already
+        // counted is only noted, never counted twice.
+        if (auto d = mR1Dead.find(id); d != mR1Dead.end()) ++mR1Again[d->second];
+        return;
+    }
     Tag g = it->second;
     mTags.erase(it);
     auto t    = now();
@@ -2391,7 +2537,11 @@ void Sites::onGolemDie(std::int64_t id, std::string const& cause) {
         int k = g.where.back() - 'A';
         if (k >= 0 && k < kPits) {
             ++mR1Died[k];
+            if (!g.dropped) ++mR1Extra[k];
             mR1Kt[k].push_back(took);
+            mR1Dead[id] = k;
+            mW.append("tests", {{"kind", "r1_death"}, {"pit", std::string(1, data::kR1Pits[k].key)}, {"golem", id}, {"seconds", took},
+                                {"cause", cause}, {"dropped", g.dropped}, {"day", mW.today()}, {"at", mW.clock()}});
         }
         mR1LastDeath = t;
     } else if (g.where == "T") {
@@ -2411,10 +2561,14 @@ void Sites::onCatSpawn(Vec3 const& l) {
     if (mC.on && !mC.tEnd && inMain(l)) ++mC.cats;
 }
 
-void Sites::onItemSpawn(Vec3 const& l) {
+void Sites::onItemSpawn(Drop const& d) {
+    auto const& l = d.pos;
     if (!inR1(l)) return;
-    auto& list = mR1Items[nearestPit(l)];
+    int   k    = nearestPit(l);
+    auto& list = mR1Items[k];
     if (list.size() < 300) list.push_back(l.y);
+    if (d.type == "minecraft:iron_ingot") mR1DropIron[k] += d.count;
+    else if (d.type == "minecraft:poppy") mR1DropPoppy[k] += d.count;
 }
 
 void Sites::second() {
@@ -2486,7 +2640,7 @@ void Sites::command(std::string const& m, std::optional<Vec3> src) {
     if (m == "help") {
         // 12-05: R4 and T8 were missing; t_long, t_soul and T10 are new; the small village (T12, T13). Eight lines.
         say("计数：count_start / count_show / count_stop / count_rescan");
-        say("对照：go_r1 r1_build r1_drop r1_check r1_clear / go_r2 r2_build r2_water r2_clear / go_r3 r3_build r3_drop r3_status r3_clear / go_r4 r4_build r4_clear / back");
+        say("对照：go_r1 r1_build r1_drop r1_check r1_clear / go_r2 r2_build r2_water r2_clear / go_r3 r3_build r3_drop r3_status r3_clear / go_r4 r4_build r5_rod r4_clear / back");
         say("三叉戟：go_r7 r7_build r7_fire r7_wet r7_dry r7_drop r7_check r7_kick r7_clear");
         say("测试村：go_t go_t_top / t_build / t_v30 t_v20 t_v10 / t_work / t_auto_a t_auto_b t_auto_c t_auto_stop t_long / t_show t_maps t_forget");
         say("测试村手动：t_start t_stop / t_real t_instant / t_wet t_p19 t_p17 t_p15 t_p13 t_p11 t_p9 t_p7 t_p5 / t_blocks / t_lava t_fire t_soul / t_clear");
@@ -2583,11 +2737,15 @@ void Sites::command(std::string const& m, std::optional<Vec3> src) {
     } else if (m == "r4_build") {
         // R4: villager safety checks (12-03). Building again replaces the test villagers (a witch or zombie villager goes too).
         guarded("r4", [&] {
+            mR5 = R5{0, false, mR5.gen + 1}; // 12-05 second trial: r5_rod starts again from the farthest rod
             runQuiet(data::kR4Build);
             say("R4 搭好了，西边测僵尸，中间测闪电，东边测铁傀儡");
         });
+    } else if (m == "r5_rod") {
+        r5Rod(src);
     } else if (m == "r4_clear") {
         guarded("r4", [&] {
+            mR5 = R5{0, false, mR5.gen + 1}; // a strike under way is dropped; the next r5_rod starts from the farthest
             runQuiet(data::kR4Clear);
             say("R4 拆掉了");
         });

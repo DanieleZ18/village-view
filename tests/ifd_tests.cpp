@@ -144,14 +144,32 @@ public:
         return it == boxes.end() ? vv::ifd::ContainerInfo{} : it->second;
     }
     std::map<std::int64_t, vv::ifd::ContainerInfo> cartBoxes; // what each minecart with hopper holds (12-05)
-    [[nodiscard]] std::vector<vv::ifd::ContainerInfo> carts(Vec3 const& c, double r) const override {
-        std::vector<vv::ifd::ContainerInfo> out;
+    [[nodiscard]] std::vector<vv::ifd::CartInfo> carts(Vec3 const& c, double r) const override {
+        std::vector<vv::ifd::CartInfo> out;
         for (auto const& [id, e] : ents) {
             if (e.type != "minecraft:hopper_minecart" || std::hypot(e.pos.x - c.x, e.pos.y - c.y, e.pos.z - c.z) > r) continue;
             auto it = cartBoxes.find(id);
-            out.push_back(it == cartBoxes.end() ? vv::ifd::ContainerInfo{} : it->second);
+            out.push_back({e.pos, it == cartBoxes.end() ? vv::ifd::ContainerInfo{} : it->second});
         }
         return out;
+    }
+    std::map<std::int64_t, std::pair<std::string, int>> stacks; // item entities: what and how many (12-05 second trial)
+    [[nodiscard]] std::vector<vv::ifd::Drop> drops(Vec3 const& c, double r) const override {
+        std::vector<vv::ifd::Drop> out;
+        for (auto const& [id, e] : ents) {
+            if (e.type != "minecraft:item" || std::hypot(e.pos.x - c.x, e.pos.y - c.y, e.pos.z - c.z) > r) continue;
+            auto it = stacks.find(id);
+            out.push_back({id, e.pos, it == stacks.end() ? std::string() : it->second.first, it == stacks.end() ? 0 : it->second.second});
+        }
+        return out;
+    }
+    // A test's own drop: an item entity appears and the sites hear of it, as the mod's item poll would tell them.
+    std::int64_t drop(Vec3 p, std::string const& type, int n) {
+        auto id   = nextId++;
+        ents[id]  = {"minecraft:item", p};
+        stacks[id] = {type, n};
+        sites->onItemSpawn({id, p, type, n});
+        return id;
     }
     std::function<bool(Vec3 const&)> unreadable; // a test's own rule: entities here are not found (out of the loaded chunks)
     [[nodiscard]] std::vector<vv::ifd::EntityRef> entities(std::string_view type, Vec3 const& c, double r) const override {
@@ -636,7 +654,7 @@ TEST_CASE("ifd sites: go remembers where you came from; unknown names are report
     s.command("t_nope", w.pl);
     CHECK(w.seen("不认识的指令：t_nope"));
     CHECK(std::find(Sites::names().begin(), Sites::names().end(), "t_p5") != Sites::names().end());
-    CHECK_EQ(Sites::names().size(), 92u); // 12-05: 13 small village names
+    CHECK_EQ(Sites::names().size(), 93u); // 12-05: 13 small village names; 12-05 second trial: r5_rod
 }
 
 TEST_CASE("ifd sites: R4 builds the villager safety stand; building again replaces the test villagers") {
@@ -775,7 +793,7 @@ TEST_CASE("ifd sites: T8 says when the golem cannot be read, and does not count 
     CHECK(w.unknown.empty());
 }
 
-TEST_CASE("ifd sites: t_v30 places villagers only while the player is by the test village, and says how many are in") {
+TEST_CASE("ifd sites: t_v30 stops the moment the player flies off, says so, and goes on when they are back, skipping none") {
     FakeWorld w;
     Sites     s(w);
     w.sites  = &s;
@@ -787,21 +805,28 @@ TEST_CASE("ifd sites: t_v30 places villagers only while the player is by the tes
     int before = w.count(VILLAGER);
     CHECK(before > 5 && before < 15);
     cmd("go_t8"); // flies off to the T8 stand, out of the test village's reach
-    w.advance(20 * 200, [&] { return w.seen("个没放上"); });
-    CHECK_EQ(w.count(VILLAGER), before);
-    CHECK(w.seen(std::format("测试村现在 {} 个村民，{} 个没放上", before, 30 - before)));
-    CHECK(w.seen("没放上是人不在测试村旁边，回去再输 t_v30 补上"));
-    CHECK(!w.seen("30 个村民放完了"));
-    // Back by the village: the rest go in.
-    cmd("go_t");
     auto k0 = w.log.size();
+    w.advance(20 * 6);
+    CHECK(w.seen("人走远了，先停下，回测试村旁边接着放", k0)); // said at once, not at the end
+    w.advance(20 * 200);
+    CHECK_EQ(w.count(VILLAGER), before);                // nothing placed while away, nothing skipped
+    CHECK_EQ(std::count_if(w.log.begin() + static_cast<std::ptrdiff_t>(k0), w.log.end(), [](auto const& l) { return has(l, "人走远了"); }), 1);
+    CHECK(!w.seen("放完了", k0));
+    k0 = w.log.size();
     cmd("t_v30");
+    CHECK(w.seen("人不在测试村旁边，先输 go_t", k0)); // typed while away: the waiting fill is left as it is
+    // Back by the village: it goes on by itself and puts every one in.
+    cmd("go_t");
+    k0 = w.log.size();
     w.advance(20 * 200, [&] { return w.seen("30 个村民放完了", k0); });
+    CHECK(w.seen("回来了，接着放", k0));
+    CHECK(w.seen("30 个村民放完了，输 t_work 让他们上班", k0));
     CHECK_EQ(w.count(VILLAGER), 30);
     CHECK_EQ(w.countBlocks("minecraft:bed"), 30);
+    CHECK_EQ(w.countBlocks("minecraft:brewing_stand"), 30);
 }
 
-TEST_CASE("ifd sites: leaving before the beds go down stops t_v30; the next t_v30 puts the beds in") {
+TEST_CASE("ifd sites: leaving before the beds go down waits; the beds go in when the player is back") {
     FakeWorld w;
     Sites     s(w);
     w.sites  = &s;
@@ -811,14 +836,40 @@ TEST_CASE("ifd sites: leaving before the beds go down stops t_v30; the next t_v3
     cmd("t_v30");
     cmd("go_t8");
     w.advance(20 * 30);
-    CHECK(w.seen("人走开了，床没放上，回测试村旁边再输 t_v30"));
+    CHECK(w.seen("人走远了，先停下，回测试村旁边接着放"));
     CHECK_EQ(w.count(VILLAGER), 1);
     CHECK_EQ(w.countBlocks("minecraft:bed"), 1);
     cmd("go_t");
-    cmd("t_v30");
     w.advance(20 * 200, [&] { return w.seen("30 个村民放完了"); });
+    CHECK(w.seen("中心床认上了"));
     CHECK_EQ(w.countBlocks("minecraft:bed"), 30);
     CHECK_EQ(w.count(VILLAGER), 30);
+}
+
+TEST_CASE("ifd sites: a villager that never shows up is reported as missing at the end") {
+    FakeWorld w;
+    Sites     s(w);
+    w.sites  = &s;
+    auto cmd = [&](char const* n) { s.command(n, w.pl); };
+    cmd("go_t");
+    cmd("t_build");
+    cmd("t_v30");
+    int  seen = 0;
+    w.onSim   = [&] { // fake rule: the 5th villager placed vanishes at once
+        int n = w.count(VILLAGER);
+        if (n == 5 && seen < 5) {
+            for (auto it = w.ents.begin(); it != w.ents.end(); ++it) {
+                if (it->second.type == VILLAGER && it->first == w.nextId - 1) {
+                    w.ents.erase(it);
+                    break;
+                }
+            }
+        }
+        seen = std::max(seen, n);
+    };
+    w.advance(20 * 200, [&] { return w.seen("少了"); });
+    CHECK(w.seen("测试村现在 29 个村民，少了 1 个"));
+    CHECK(w.seen("再输 t_v30 补上"));
 }
 
 TEST_CASE("ifd sites: R1 has a sixth pit, a lit soul campfire without lava, and times its golem") {
@@ -835,6 +886,15 @@ TEST_CASE("ifd sites: R1 has a sixth pit, a lit soul campfire without lava, and 
     CHECK_EQ(w.getB(3048, P - 1, 0), "minecraft:air"); // no lava in this pit
     CHECK_EQ(w.getB(3048, P - 4, 0), "minecraft:chest");
     CHECK_EQ(w.getB(3036, P - 2, 0), "minecraft:magma"); // the fifth pit is where it was
+    // 12-05 second trial: the second pit holds its lava on signs, one layer up; the golem stands on the stone bricks below.
+    for (int dx = -1; dx <= 1; ++dx)
+        for (int dz = -1; dz <= 1; ++dz) {
+            CHECK_EQ(w.getB(3000 + dx, P, dz), "minecraft:lava");
+            CHECK_EQ(w.getB(3000 + dx, P - 1, dz), "minecraft:crimson_standing_sign");
+            CHECK_EQ(w.getB(3000 + dx, P - 2, dz), "minecraft:stone_bricks");
+        }
+    CHECK_EQ(w.getB(3000, P, 2), "minecraft:stone_bricks"); // the platform round the lava keeps it in
+    CHECK_EQ(w.getB(2988, P - 1, 0), "minecraft:lava");      // the slab pit's lava is where it was
     // 12-05: under the stone bricks and the magma, rails with a minecart with hopper on each, hoppers under them, chest below.
     CHECK_EQ(w.count("minecraft:hopper_minecart"), 20); // 9 + 9 standing, 1 + 1 sliding (12-05 evening)
     CHECK(!w.seen("矿车有"));
@@ -869,10 +929,12 @@ TEST_CASE("ifd sites: R1 has a sixth pit, a lit soul campfire without lava, and 
     w.kill(soul, "fire");
     w.advance(2);
     cmd("r1_check");
-    CHECK(w.seen("灵魂营火（不放岩浆）：死了 1 只，平均 25 秒死，最慢 25 秒"));
-    CHECK(w.seen("岩浆块（不放岩浆）：死了 0 只"));
-    CHECK(w.seen("整块石砖：死了 0 只，铁锭 3、虞美人 0，矿车 9 辆、车里还有铁锭 2"));
-    CHECK(w.seen("岩浆块（不放岩浆）：死了 0 只，铁锭 0、虞美人 0，矿车 9 辆、车里还有铁锭 0"));
+    CHECK(w.seen("灵魂营火（不放岩浆）：丢了 1 只，死了 1 只，平均 25 秒死，最慢 25 秒"));
+    CHECK(w.seen("岩浆块（不放岩浆）：丢了 1 只，死了 0 只"));
+    CHECK(w.seen("告示牌托岩浆：丢了 1 只，死了 0 只，还有 1 只没死，铁锭 3、虞美人 0，矿车 9 辆、车里还有铁锭 2"));
+    CHECK(w.seen("岩浆块（不放岩浆）：丢了 1 只，死了 0 只，还有 1 只没死，铁锭 0、虞美人 0，矿车 9 辆、车里还有铁锭 0"));
+    CHECK(w.streams["tests"].back().value("kind", "") == "r1"); // the whole reading is kept too
+    CHECK_EQ(w.streams["tests"].back()["pits"].size(), 8u);
     cmd("r1_clear");
     CHECK_EQ(w.getB(3048, P - 2, 0), "minecraft:air");
     CHECK_EQ(w.count("minecraft:hopper_minecart"), 0);
@@ -904,12 +966,13 @@ TEST_CASE("ifd sites: R1's two slide pits lay one S-shaped route under the 3x3, 
         CHECK_EQ(w.getB(x, P - 5, 0), "minecraft:stone_bricks"); // no chest
         CHECK_EQ(w.countBlocks("minecraft:hopper"), 9 * 6);       // only the six old pits have hoppers
     }
-    CHECK_EQ(w.getB(3060, P - 1, 0), "minecraft:lava");   // G: stone bricks hold lava, like B
+    CHECK_EQ(w.getB(3060, P, 0), "minecraft:lava");                          // G: signs hold lava, like B (12-05 second trial)
+    CHECK_EQ(w.getB(3060, P - 1, 0), "minecraft:crimson_standing_sign");
     CHECK_EQ(w.getB(3072, P - 2, 0), "minecraft:magma");  // H: magma, no lava, like E
     CHECK_EQ(w.getB(3072, P - 1, 0), "minecraft:air");
     // The fake carts never move: after 5 s by R1 each slide pit says so once, and records it.
     w.advance(20 * 6);
-    CHECK(w.seen("石砖滑动矿车坑的矿车停了，在 (3059.5, -0.5)"));
+    CHECK(w.seen("告示牌滑动矿车坑的矿车停了，在 (3059.5, -0.5)"));
     CHECK(w.seen("岩浆块滑动矿车坑的矿车停了"));
     CHECK(w.streams["tests"].back().value("kind", "") == "r1_slide_stopped");
     std::int64_t g = 0;
@@ -922,21 +985,146 @@ TEST_CASE("ifd sites: R1's two slide pits lay one S-shaped route under the 3x3, 
     }
     CHECK(g != 0);
     w.advance(25);
-    CHECK(w.seen("石砖滑动矿车坑的矿车又跑起来了"));
+    CHECK(w.seen("告示牌滑动矿车坑的矿车又跑起来了"));
     cmd("r1_check");
-    CHECK(w.seen("整块石砖（滑动矿车）：死了 0 只，铁锭 4、虞美人 0，滑动矿车在跑"));
-    CHECK(w.seen("岩浆块（不放岩浆，滑动矿车）：死了 0 只，铁锭 0、虞美人 0，滑动矿车停着，"));
+    CHECK(w.seen("告示牌托岩浆（滑动矿车）：丢了 0 只，死了 0 只，铁锭 4、虞美人 0，滑动矿车在跑，车在 (3060.5, -0.5)"));
+    CHECK(w.seen("岩浆块（不放岩浆，滑动矿车）：丢了 0 只，死了 0 只，铁锭 0、虞美人 0，滑动矿车停着，"));
     // A cart that went missing is said as it is.
     w.ents.erase(g);
     auto k0 = w.log.size();
     cmd("r1_check");
-    CHECK(w.seen("整块石砖（滑动矿车）：死了 0 只，铁锭 0、虞美人 0，没找到滑动矿车", k0));
+    CHECK(w.seen("告示牌托岩浆（滑动矿车）：丢了 0 只，死了 0 只，铁锭 0、虞美人 0，没找到滑动矿车", k0));
     cmd("r1_clear");
     CHECK_EQ(w.getB(3060, P - 4, -1), "minecraft:air"); // the redstone blocks go too
     CHECK_EQ(w.count("minecraft:hopper_minecart"), 0);
     k0 = w.log.size();
     w.advance(20 * 10);
     CHECK(!w.seen("停了", k0)); // nothing watched once R1 is cleared
+    CHECK(w.unknown.empty());
+}
+
+namespace {
+std::int64_t golemAt(FakeWorld const& w, double x) {
+    for (auto const& [id, e] : w.ents) {
+        if (e.type == GOLEM && std::abs(e.pos.x - x) < 0.6) return id;
+    }
+    return 0;
+}
+} // namespace
+
+TEST_CASE("ifd sites: r1_drop skips a pit whose golem is alive, and each R1 golem's death counts once") {
+    // 12-05 second trial: the two magma pits read 4 deaths for 3 golems dropped. A dead golem still lying in a pit when the
+    // next round came must not be taken for the new one, and a death reported again must not count twice.
+    FakeWorld w;
+    Sites     s(w);
+    w.sites  = &s;
+    auto cmd = [&](char const* n) { s.command(n, w.pl); };
+    cmd("go_r1");
+    cmd("r1_build");
+    cmd("r1_drop");
+    CHECK_EQ(w.count(GOLEM), 8);
+    w.advance(2);
+    // Every pit but the two magma ones dies; the magma ones are still burning.
+    for (int x : {2988, 3000, 3012, 3024, 3048, 3060}) w.kill(golemAt(w, x + 0.5), "lava");
+    w.advance(2);
+    auto k0 = w.log.size();
+    cmd("r1_drop");
+    CHECK(w.seen("丢了 6 只，岩浆块、岩浆块滑动矿车上一只还没死，这次没丢", k0));
+    CHECK_EQ(w.count(GOLEM), 8);
+    // The magma pit's golem dies; its body is still there (lying at the pit floor, 2 below the summon point) at the next drop.
+    auto e1 = golemAt(w, 3036.5);
+    w.kill(e1, "magma");
+    w.ents[e1] = {GOLEM, {3036.5, P - 1.0, 0.5}};
+    w.advance(2);
+    k0 = w.log.size();
+    cmd("r1_drop");
+    CHECK(w.seen("岩浆块滑动矿车上一只还没死", k0)); // H still waits; E gets a new one
+    std::int64_t e2 = 0;
+    for (auto const& [id, e] : w.ents) {
+        if (e.type == GOLEM && std::abs(e.pos.x - 3036.5) < 0.1 && e.pos.y > P) e2 = id;
+    }
+    CHECK(e2 != 0 && e2 != e1);
+    w.dieEvents.emplace_back(e1, "magma"); // the body's death reported a second time
+    w.ents.erase(e1);
+    w.kill(e2, "magma");
+    w.advance(2);
+    // A golem that did not come from r1_drop (summoned by hand into the slab pit).
+    w.spawn(GOLEM, {2988.5, P - 1.0, 0.5});
+    w.advance(2);
+    while (auto id = golemAt(w, 2988.5)) w.kill(id, "lava"); // the second round's golem and the one by hand
+    w.advance(2);
+    // What dropped in the second pit, and is still lying on the stone under the signs.
+    w.drop({3000.5, P - 1.0, 0.5}, "minecraft:iron_ingot", 4);
+    w.drop({3000.6, P - 1.0, 0.4}, "minecraft:poppy", 1);
+    k0 = w.log.size();
+    cmd("r1_check");
+    CHECK(w.seen("岩浆块（不放岩浆）：丢了 2 只，死了 2 只，平均", k0));
+    CHECK(w.seen("1 只报了两次死，只算一次", k0));
+    CHECK(w.seen("下半砖：丢了 2 只，死了 3 只，平均", k0));
+    CHECK(w.seen("其中 1 只不是 r1_drop 丢的", k0));
+    CHECK(w.seen("掉出来铁锭 4、虞美人 1，坑里还躺着铁锭 4", k0));
+    CHECK(w.seen("岩浆块（不放岩浆，滑动矿车）：丢了 1 只，死了 0 只，还有 1 只没死", k0));
+    int deaths = 0;
+    for (auto const& r : w.streams["tests"]) deaths += r.value("kind", "") == "r1_death" ? 1 : 0;
+    CHECK_EQ(deaths, 6 + 2 + 2); // each golem once: round one's six, the magma pit's two, the slab pit's two
+    auto const& last = w.streams["tests"].back();
+    CHECK(last.value("kind", "") == "r1");
+    auto const& b = last["pits"][1];
+    CHECK(b.value("dropIron", 0) == 4 && b.value("lyingIron", 0) == 4 && b.value("label", "") == "告示牌托岩浆");
+    CHECK(w.unknown.empty());
+}
+
+TEST_CASE("ifd sites: r5_rod puts a new villager in, a rod at the next gap, strikes it, reads the cell and takes the rod away") {
+    FakeWorld w;
+    Sites     s(w);
+    w.sites  = &s;
+    auto cmd = [&](char const* n) { s.command(n, w.pl); };
+    cmd("go_r4");
+    cmd("r5_rod");
+    CHECK(w.seen("测试台还没搭，先输 r4_build"));
+    cmd("r4_build");
+    // Fake rule: a bolt within 4 blocks of the cell turns the villager in it into a witch; the bolt is gone next tick.
+    w.onSim = [&] {
+        std::vector<std::int64_t> bolts;
+        for (auto const& [id, e] : w.ents) {
+            if (e.type == "minecraft:lightning_bolt") bolts.push_back(id);
+        }
+        for (auto id : bolts) {
+            bool close = std::abs(w.ents[id].pos.z - 240.5) <= 4.1;
+            w.ents.erase(id);
+            if (!close) continue;
+            for (auto& [vid, v] : w.ents) {
+                if (v.type == VILLAGER && std::abs(v.pos.x - 3015.5) < 0.6 && std::abs(v.pos.z - 240.5) < 0.6) v.type = "minecraft:witch";
+            }
+        }
+    };
+    char const* want[] = {"隔 6 格：还是村民", "隔 4 格：还是村民", "隔 2 格：变成女巫了", "贴着：变成女巫了"};
+    int const   rodZ[] = {232, 234, 236, 238};
+    for (int i = 0; i < 4; ++i) {
+        auto k0 = w.log.size();
+        cmd("r5_rod");
+        if (i == 0) {
+            cmd("r5_rod");
+            CHECK(w.seen("这一档还没读完，等它说完", k0));
+        }
+        w.advance(21);
+        CHECK_EQ(w.getB(3015, P + 1, rodZ[i]), "minecraft:lightning_rod");
+        CHECK(has(w.states[{3015, P + 1, rodZ[i]}], "\"facing_direction\"=1"));
+        w.advance(20 * 4);
+        CHECK(w.seen(want[i], k0));
+        CHECK_EQ(w.getB(3015, P + 1, rodZ[i]), "minecraft:air"); // taken away again
+        CHECK_EQ(w.count(VILLAGER) + w.count("minecraft:witch"), 4); // one in the lightning cell, three elsewhere
+        auto const& r = w.streams["tests"].back();
+        CHECK(r.value("kind", "") == "r5" && r.value("gap", -1) == d::kR5Gaps[i]);
+    }
+    CHECK(w.seen("四档做完了"));
+    CHECK(w.seen("下一档隔 4 格，输 r5_rod"));
+    // Again: from the farthest, with a new villager (the witch goes).
+    auto k0 = w.log.size();
+    cmd("r5_rod");
+    w.advance(20 * 5);
+    CHECK(w.seen("隔 6 格：还是村民", k0));
+    CHECK_EQ(w.count("minecraft:witch"), 0);
     CHECK(w.unknown.empty());
 }
 
