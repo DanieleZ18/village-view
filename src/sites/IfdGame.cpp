@@ -19,6 +19,9 @@
 #include "ll/api/service/Bedrock.h"
 
 #include "mc/deps/core/math/Vec3.h"
+#include "mc/deps/ecs/gamerefs_entity/EntityContext.h"
+#include "mc/entity/components_json_legacy/ContainerComponent.h"
+#include "mc/world/inventory/FillingContainer.h"
 #include "mc/legacy/ActorUniqueID.h"
 #include "mc/server/commands/CommandOrigin.h"
 #include "mc/server/commands/CommandOutput.h"
@@ -196,6 +199,38 @@ public:
             info.sig += std::format("{}:{}:{};", i, type, count);
         }
         return info;
+    }
+
+    // 12-05: a minecart with hopper keeps its items in the entity's ContainerComponent (read only, never changed).
+    [[nodiscard]] std::vector<ContainerInfo> carts(Vec3 const& c, double radius) const override {
+        std::vector<ContainerInfo> out;
+        auto*                      r = region();
+        if (!r) return out;
+        auto   f = static_cast<float>(radius);
+        ::AABB box{::Vec3{static_cast<float>(c.x) - f, static_cast<float>(c.y) - f, static_cast<float>(c.z) - f},
+                   ::Vec3{static_cast<float>(c.x) + f, static_cast<float>(c.y) + f, static_cast<float>(c.z) + f}};
+        for (auto* a : r->getEntities(box, 0.0f)) {
+            if (!a || !a->isAlive() || a->getTypeName() != "minecraft:hopper_minecart") continue;
+            ContainerInfo info;
+            if (auto comp = a->getEntityContext().tryGetComponent<::ContainerComponent>()) {
+                ::Container const& box2 = comp->mContainer.get();
+                info.size               = box2.getContainerSize();
+                for (int i = 0; i < info.size; ++i) {
+                    auto const& item  = box2.getItem(i);
+                    int         count = item.mCount;
+                    if (count == 0) continue;
+                    auto type = item.getTypeName();
+                    if (type.empty()) continue;
+                    if (type == "minecraft:iron_ingot") info.iron += count;
+                    else if (type == "minecraft:poppy") info.poppy += count;
+                    info.sig += std::format("{}:{}:{};", i, type, count);
+                }
+            } else {
+                info.size = -1; // no container component found: contents unknown
+            }
+            out.push_back(info);
+        }
+        return out;
     }
 
     [[nodiscard]] std::vector<EntityRef> entities(std::string_view type, Vec3 const& c, double radius) const override {

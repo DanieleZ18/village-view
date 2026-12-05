@@ -71,7 +71,7 @@ public:
         {TX - 32.0, 270.0, TZ - 32.0},
         {TX + 32.0, 294.0, TZ + 32.0}
     };
-    static constexpr double kFakeLeave = 20; // fake rule: a golem leaves the list this far outside the box
+    double fakeLeave = 20; // fake rule: a golem leaves the list this far outside the box
 
     // mulberry32, as in smoke.mjs
     double rand() {
@@ -142,10 +142,22 @@ public:
         auto it = boxes.find({p.x, p.y, p.z});
         return it == boxes.end() ? vv::ifd::ContainerInfo{} : it->second;
     }
+    std::map<std::int64_t, vv::ifd::ContainerInfo> cartBoxes; // what each minecart with hopper holds (12-05)
+    [[nodiscard]] std::vector<vv::ifd::ContainerInfo> carts(Vec3 const& c, double r) const override {
+        std::vector<vv::ifd::ContainerInfo> out;
+        for (auto const& [id, e] : ents) {
+            if (e.type != "minecraft:hopper_minecart" || std::hypot(e.pos.x - c.x, e.pos.y - c.y, e.pos.z - c.z) > r) continue;
+            auto it = cartBoxes.find(id);
+            out.push_back(it == cartBoxes.end() ? vv::ifd::ContainerInfo{} : it->second);
+        }
+        return out;
+    }
+    std::function<bool(Vec3 const&)> unreadable; // a test's own rule: entities here are not found (out of the loaded chunks)
     [[nodiscard]] std::vector<vv::ifd::EntityRef> entities(std::string_view type, Vec3 const& c, double r) const override {
         std::vector<vv::ifd::EntityRef> out;
         for (auto const& [id, e] : ents) {
             if (e.type != type) continue;
+            if (unreadable && unreadable(e.pos)) continue;
             if (std::hypot(e.pos.x - c.x, e.pos.y - c.y, e.pos.z - c.z) <= r) out.push_back({id, e.pos});
         }
         return out;
@@ -199,6 +211,13 @@ public:
         };
         auto state = [&](std::size_t i) { return a.size() > i && a[i].starts_with("[") ? a[i] : std::string(); };
         if (a[0] == "setblock") return setS(inum(1), inum(2), inum(3), name(4), state(5));
+        // testforblock x y z name [states]: the block is there with exactly those states (12-05, R7 reads the pistons back)
+        if (a[0] == "testforblock") {
+            auto key = std::make_tuple(inum(1), inum(2), inum(3));
+            auto st  = state(5);
+            if (getB(inum(1), inum(2), inum(3)) != name(4)) return false;
+            return st.empty() || (states.contains(key) && states.at(key) == st);
+        }
         if (a[0] == "fill") {
             int  x1 = inum(1), y1 = inum(2), z1 = inum(3), x2 = inum(4), y2 = inum(5), z2 = inum(6);
             auto type = name(7);
@@ -331,7 +350,7 @@ public:
             }
             std::erase_if(listed, [&](std::int64_t id) {
                 auto it = ents.find(id);
-                return it == ents.end() || vv::boxDistance(villageBox, it->second.pos) > kFakeLeave;
+                return it == ents.end() || vv::boxDistance(villageBox, it->second.pos) > fakeLeave;
             });
             flush();
             if (onSim) onSim();
@@ -636,9 +655,11 @@ TEST_CASE("ifd sites: R4 builds the villager safety stand; building again replac
     CHECK_EQ(w.getB(3015, P + 4, 240), "minecraft:air");          // Y123
     CHECK_EQ(w.getB(3015, P + 5, 240), "minecraft:stone_bricks"); // platform (Y124)
     CHECK_EQ(w.getB(3015, P + 6, 240), "minecraft:water");        // water on it (Y125)
-    // R5's lightning rods stand on the floor south of the lightning cell (12-05): touching it, then 2, 4, 6 blocks apart.
-    CHECK_EQ(w.getB(3015, P + 1, 241), "minecraft:glass");
-    for (int z : {242, 244, 246, 248}) {
+    // R5's lightning rods stand on the floor north of the lightning cell, the stand's side (12-05 trial: they were behind it):
+    // touching it, then 2, 4, 6 blocks apart. The floor no longer reaches 248.
+    CHECK_EQ(w.getB(3015, P + 1, 239), "minecraft:glass");
+    CHECK_EQ(w.getB(3015, P, 248), "minecraft:air");
+    for (int z : {238, 236, 234, 232}) {
         CHECK_EQ(w.getB(3015, P, z), "minecraft:stone_bricks");
         CHECK_EQ(w.getB(3015, P + 1, z), "minecraft:air");
         CHECK_EQ(w.getB(3015, P + 2, z), "minecraft:air");
@@ -664,13 +685,14 @@ TEST_CASE("ifd sites: T8 catches a test village golem and moves it out until it 
     w.advance(20 * 200, [&] { return w.seen("30 个村民放完了"); });
     cmd("t_work");
     cmd("go_t8");
-    CHECK(std::abs(w.pl.x - 3060.5) < 0.01);
+    CHECK(std::abs(w.pl.x - 3061.5) < 0.01 && std::abs(w.pl.z - -159.5) < 0.01); // 12-05: over the runway line
     cmd("t8_build");
     CHECK_EQ(w.getB(3050, P, TZ), "minecraft:glass");
     CHECK_EQ(w.getB(3050, P + 1, TZ - 3), "minecraft:glass");
+    CHECK_EQ(w.getB(3165, P, TZ), "minecraft:glass"); // out past 128 blocks from the box
     cmd("t8_start");
-    CHECK(w.seen("T8 开始"));
-    w.advance(20L * 60 * 40, [&] { return w.seen("离开名额了") || w.seen("T8 停了") || w.seen("还占着名额"); });
+    CHECK(w.seen("T8 开始，等下一只铁傀儡，每 40 秒往外挪一段，最远 128 格"));
+    w.advance(20L * 60 * 40, [&] { return w.seen("离开名额了") || w.seen("T8 停了") || w.seen("还在名单上"); });
     CHECK(w.seen("抓到一只"));
     CHECK(w.seen("铁傀儡在村庄盒子外 16 格了"));
     CHECK(w.seen("铁傀儡在村庄盒子外 24 格了"));
@@ -680,10 +702,122 @@ TEST_CASE("ifd sites: T8 catches a test village golem and moves it out until it 
         return r.value("kind", "") == "t8" && r.value("step", 0) == 24 && r.value("left", false);
     });
     CHECK(recorded);
+    // While T8 runs, the test village's villagers are not changed.
+    cmd("t8_start");
+    auto k0 = w.log.size();
+    cmd("t_v10");
+    CHECK(w.seen("T8 在跑，换村民会改掉正在测的村子，先输 t8_stop", k0));
+    CHECK_EQ(w.count(VILLAGER), 30);
+    cmd("t8_stop");
     cmd("t8_clear");
     CHECK_EQ(w.getB(3050, P, TZ), "minecraft:air");
     for (auto const& l : w.log) CHECK(!has(l, "出错了") && !has(l, "全失败了"));
     CHECK(w.unknown.empty());
+}
+
+namespace {
+
+// Test village with 30 villagers at work and the T8 runway, the player on the T8 stand.
+void t8Ready(FakeWorld& w, Sites& s) {
+    auto cmd = [&](char const* n) { s.command(n, w.pl); };
+    cmd("go_t");
+    cmd("t_build");
+    cmd("t_v30");
+    w.advance(20 * 200, [&] { return w.seen("30 个村民放完了"); });
+    cmd("t_work");
+    cmd("go_t8");
+    cmd("t8_build");
+}
+
+} // namespace
+
+TEST_CASE("ifd sites: T8 goes out to 128 blocks and waits 10 minutes at the end; a golem still listed is recorded as stayed") {
+    FakeWorld w;
+    w.fakeLeave = 1e9; // fake rule: never leaves the list
+    Sites s(w);
+    w.sites = &s;
+    t8Ready(w, s);
+    s.command("t8_start", w.pl);
+    w.advance(20L * 60 * 60, [&] { return w.seen("到头了"); });
+    CHECK(w.seen("铁傀儡在村庄盒子外 64 格了，第 9/13 段"));
+    CHECK(w.seen("铁傀儡在村庄盒子外 128 格了，第 13/13 段"));
+    CHECK(w.seen("到头了，在盒子外 128 格停 10 分钟"));
+    auto k0 = w.log.size();
+    w.advance(20L * 60 * 9);
+    CHECK(!w.seen("还在名单上", k0)); // not before the 10 minutes are up
+    w.advance(20L * 70, [&] { return w.seen("还在名单上", k0); });
+    CHECK(w.seen("到头停了 10 分钟还在名单上，盒子外 128 格", k0));
+    auto const& r = w.streams["tests"].back();
+    CHECK(r.value("kind", "") == "t8" && !r.value("left", true) && r.value("result", "") == "stayed");
+    CHECK(r.value("step", 0) == 128 && r.value("farthest", 0) == 128 && r.value("dwellSec", 0) == 600);
+    CHECK(w.unknown.empty());
+}
+
+TEST_CASE("ifd sites: T8 says when the golem cannot be read, and does not count dropping off the list there as leaving") {
+    FakeWorld w;
+    w.fakeLeave = 1e9;
+    Sites s(w);
+    w.sites = &s;
+    t8Ready(w, s);
+    w.unreadable = [](Vec3 const& p) { return p.x > 3140; }; // fake rule: the last two steps are out of the loaded chunks
+    s.command("t8_start", w.pl);
+    w.advance(20L * 60 * 30, [&] { return w.seen("读不到这只铁傀儡"); });
+    CHECK(w.seen("112 格这段读不到这只铁傀儡，可能不在加载范围里"));
+    // The village drops it while it cannot be read.
+    w.fakeLeave = 20;
+    auto k0     = w.log.size();
+    w.advance(20 * 5, [&] { return w.seen("名单上没它了", k0); });
+    CHECK(w.seen("名单上没它了，可这段读不到它，不算离开名额，112 格那段的第", k0));
+    CHECK(!w.seen("离开名额了，在村庄盒子外", k0));
+    auto const& r = w.streams["tests"].back();
+    CHECK(r.value("kind", "") == "t8" && !r.value("left", true) && r.value("result", "") == "unseen_off_list" && r.value("step", 0) == 112);
+    CHECK(w.unknown.empty());
+}
+
+TEST_CASE("ifd sites: t_v30 places villagers only while the player is by the test village, and says how many are in") {
+    FakeWorld w;
+    Sites     s(w);
+    w.sites  = &s;
+    auto cmd = [&](char const* n) { s.command(n, w.pl); };
+    cmd("go_t");
+    cmd("t_build");
+    cmd("t_v30");
+    w.advance(20 * 60); // 10 s for the first, then one every 5 s: 10 in
+    int before = w.count(VILLAGER);
+    CHECK(before > 5 && before < 15);
+    cmd("go_t8"); // flies off to the T8 stand, out of the test village's reach
+    w.advance(20 * 200, [&] { return w.seen("个没放上"); });
+    CHECK_EQ(w.count(VILLAGER), before);
+    CHECK(w.seen(std::format("测试村现在 {} 个村民，{} 个没放上", before, 30 - before)));
+    CHECK(w.seen("没放上是人不在测试村旁边，回去再输 t_v30 补上"));
+    CHECK(!w.seen("30 个村民放完了"));
+    // Back by the village: the rest go in.
+    cmd("go_t");
+    auto k0 = w.log.size();
+    cmd("t_v30");
+    w.advance(20 * 200, [&] { return w.seen("30 个村民放完了", k0); });
+    CHECK_EQ(w.count(VILLAGER), 30);
+    CHECK_EQ(w.countBlocks("minecraft:bed"), 30);
+}
+
+TEST_CASE("ifd sites: leaving before the beds go down stops t_v30; the next t_v30 puts the beds in") {
+    FakeWorld w;
+    Sites     s(w);
+    w.sites  = &s;
+    auto cmd = [&](char const* n) { s.command(n, w.pl); };
+    cmd("go_t");
+    cmd("t_build");
+    cmd("t_v30");
+    cmd("go_t8");
+    w.advance(20 * 30);
+    CHECK(w.seen("人走开了，床没放上，回测试村旁边再输 t_v30"));
+    CHECK_EQ(w.count(VILLAGER), 1);
+    CHECK_EQ(w.countBlocks("minecraft:bed"), 1);
+    cmd("go_t");
+    cmd("t_v30");
+    w.advance(20 * 200, [&] { return w.seen("30 个村民放完了"); });
+    CHECK_EQ(w.countBlocks("minecraft:bed"), 30);
+    CHECK_EQ(w.count(VILLAGER), 30);
 }
 
 TEST_CASE("ifd sites: R1 has a sixth pit, a lit soul campfire without lava, and times its golem") {
@@ -700,6 +834,29 @@ TEST_CASE("ifd sites: R1 has a sixth pit, a lit soul campfire without lava, and 
     CHECK_EQ(w.getB(3048, P - 1, 0), "minecraft:air"); // no lava in this pit
     CHECK_EQ(w.getB(3048, P - 4, 0), "minecraft:chest");
     CHECK_EQ(w.getB(3036, P - 2, 0), "minecraft:magma"); // the fifth pit is where it was
+    // 12-05: under the stone bricks and the magma, rails with a minecart with hopper on each, hoppers under them, chest below.
+    CHECK_EQ(w.count("minecraft:hopper_minecart"), 18);
+    CHECK(!w.seen("矿车有"));
+    for (int x : {3000, 3036}) {
+        for (int dx = -1; dx <= 1; ++dx)
+            for (int dz = -1; dz <= 1; ++dz) {
+                CHECK_EQ(w.getB(x + dx, P - 3, dz), "minecraft:rail");
+                CHECK_EQ(w.getB(x + dx, P - 4, dz), "minecraft:hopper");
+            }
+        CHECK_EQ(w.getB(x, P - 5, 0), "minecraft:chest");
+    }
+    CHECK_EQ(w.getB(2988, P - 3, 0), "minecraft:hopper"); // the slab pit keeps its hoppers right under the slabs
+    // What is still in a cart counts too, said apart.
+    for (auto const& [id, e] : w.ents) {
+        if (e.type == "minecraft:hopper_minecart" && std::abs(e.pos.x - 3000.5) < 0.01 && std::abs(e.pos.z - 0.5) < 0.01) w.cartBoxes[id].iron = 2;
+    }
+    w.boxes[{3000, P - 5, 0}].iron = 1;
+    // Building again does not stack carts on carts.
+    cmd("r1_build");
+    CHECK_EQ(w.count("minecraft:hopper_minecart"), 18);
+    for (auto const& [id, e] : w.ents) {
+        if (e.type == "minecraft:hopper_minecart" && std::abs(e.pos.x - 3000.5) < 0.01 && std::abs(e.pos.z - 0.5) < 0.01) w.cartBoxes[id].iron = 2;
+    }
     cmd("r1_drop");
     CHECK_EQ(w.count(GOLEM), 6);
     std::int64_t soul = 0;
@@ -713,8 +870,11 @@ TEST_CASE("ifd sites: R1 has a sixth pit, a lit soul campfire without lava, and 
     cmd("r1_check");
     CHECK(w.seen("灵魂营火（不放岩浆）：死了 1 只，平均 25 秒死，最慢 25 秒"));
     CHECK(w.seen("岩浆块（不放岩浆）：死了 0 只"));
+    CHECK(w.seen("整块石砖：死了 0 只，铁锭 3、虞美人 0，矿车 9 辆、车里还有铁锭 2"));
+    CHECK(w.seen("岩浆块（不放岩浆）：死了 0 只，铁锭 0、虞美人 0，矿车 9 辆、车里还有铁锭 0"));
     cmd("r1_clear");
     CHECK_EQ(w.getB(3048, P - 2, 0), "minecraft:air");
+    CHECK_EQ(w.count("minecraft:hopper_minecart"), 0);
     CHECK(w.unknown.empty());
 }
 
@@ -733,6 +893,15 @@ struct R7Rule {
             works[{std::stoi(a[1]), std::stoi(a[2]), std::stoi(a[3])}] = a[5];
         }
     }
+    // The side's piston and observers carry exactly the states of these two sets.
+    bool placed(int i, int pistons, int observers) const {
+        for (auto line : {d::kR7Pistons[pistons][i], d::kR7Obs[observers][2 * i], d::kR7Obs[observers][2 * i + 1]}) {
+            auto a  = words(std::string(line));
+            auto st = w.states.find(std::make_tuple(std::stoi(a[1]), std::stoi(a[2]), std::stoi(a[3])));
+            if (st == w.states.end() || st->second != a[5]) return false;
+        }
+        return true;
+    }
     bool sideWorks(int i, int pistons, int observers) const {
         for (auto line : {d::kR7Pistons[pistons][i], d::kR7Obs[observers][2 * i], d::kR7Obs[observers][2 * i + 1]}) {
             auto a   = words(std::string(line));
@@ -743,11 +912,16 @@ struct R7Rule {
         }
         return true;
     }
+    int outwardPistons = -1; // 12-05: with this piston set (and the observers that work) the heads come out behind the pistons
     void tick(int pistons, int observers) {
-        for (int i : sides) {
-            if (!sideWorks(i, pistons, observers)) continue;
+        for (int i = 0; i < 4; ++i) {
+            bool on  = std::find(sides.begin(), sides.end(), i) != sides.end() && sideWorks(i, pistons, observers);
+            bool out = outwardPistons >= 0 && placed(i, outwardPistons, observers);
             auto const& h = d::kR7Heads[i];
-            w.setB(h.x, d::kR7F, h.z, w.t % 8 < 4 ? "minecraft:piston_arm_collision" : "minecraft:air");
+            auto const& b = d::kR7Behind[i];
+            // a clock that stops (observers taken away) leaves the head pulled back
+            w.setB(h.x, d::kR7F, h.z, on && w.t % 8 < 4 ? "minecraft:piston_arm_collision" : w.getB(h.x, d::kR7F, h.z) == "minecraft:piston_arm_collision" ? "minecraft:air" : w.getB(h.x, d::kR7F, h.z));
+            if (out && w.t % 8 < 4) w.setB(b.x, d::kR7F, b.z, "minecraft:piston_arm_collision"); // shoves the observer out of its cell
         }
         auto const& r   = d::kR7Red;
         auto&       box = w.boxes[{d::kR7Disp.x, d::kR7Disp.y, d::kR7Disp.z}];
@@ -780,6 +954,13 @@ TEST_CASE("ifd sites: R7 tries the four piston and observer sets until the heads
     CHECK(w.seen("R7 搭好了"));
     CHECK_EQ(w.getB(3001, 287, 311), "minecraft:glass");
     CHECK_EQ(w.getB(d::kR7Disp.x, d::kR7Disp.y, d::kR7Disp.z), "minecraft:dispenser");
+    CHECK_EQ(d::kR7Disp.y, d::kR7Ceil); // 12-05: the dispenser is one of the lid's four cells, the other three are glass
+    for (auto const& h : d::kR7Heads) {
+        auto lid = w.getB(h.x, d::kR7Ceil, h.z);
+        CHECK(lid == "minecraft:glass" || (h.x == d::kR7Disp.x && h.z == d::kR7Disp.z && lid == "minecraft:dispenser"));
+        for (int y = d::kR7F; y < d::kR7Ceil; ++y) CHECK_EQ(w.getB(h.x, y, h.z), "minecraft:air");
+    }
+    CHECK(d::kR7F + 2.9 <= d::kR7Ceil && d::kR7F + 1 + 2.9 > d::kR7Ceil); // a golem (2.9 tall) fits on the floor, not one block up
     CHECK_EQ(w.getB(d::kR7Chest.x, d::kR7Chest.y, d::kR7Chest.z), "minecraft:chest");
     for (auto const& h : d::kR7Hoppers) CHECK_EQ(w.getB(h.x, h.y, h.z), "minecraft:hopper");
     w.advance(20 * 30, [&] { return w.seen("可以 r7_fire 了") || w.seen("进去看看"); });
@@ -788,6 +969,7 @@ TEST_CASE("ifd sites: R7 tries the four piston and observer sets until the heads
     CHECK(!w.seen("换第 4 种"));
     CHECK(w.seen("四个活塞都在动，一秒伸 "));
     CHECK(w.seen("活塞反过来才动"));
+    CHECK(w.seen("活塞朝向读到是 西4、东5、北2、南3")); // set 1: each number turned round (west side pushes east as 5 in set 0)
     CHECK(w.seen("可以 r7_fire 了"));
     CHECK(!w.seen("伸得比半秒一下慢"));
     auto const& clock = w.streams["tests"].back();
@@ -815,11 +997,24 @@ TEST_CASE("ifd sites: R7 tries the four piston and observer sets until the heads
     auto drop  = [&](int ticks, int iron, char const* expect) {
         auto from = w.log.size();
         cmd("r7_drop");
+        CHECK(w.seen("先停活塞，1 秒后放铁傀儡", from));
+        cmd("r7_drop");
+        CHECK(w.seen("正在放，等一下", from));
+        // 12-05: the clock stops, the golem goes onto the pit floor, the clock goes back on.
+        w.advance(10);
+        for (auto const& h : d::kR7Heads) CHECK(w.getB(h.x, d::kR7F, h.z) != "minecraft:piston_arm_collision");
+        w.advance(30); // 1 s to stop, 1 s to stand: the timing starts with the clock back on
+        CHECK(w.seen("放好了，活塞开了", from));
+        CHECK(!w.seen("没站到井底", from));
         std::int64_t id = 0;
         for (auto const& [eid, e] : w.ents) {
-            if (e.type == GOLEM) id = eid;
+            if (e.type == GOLEM) {
+                id = eid;
+                CHECK(std::abs(e.pos.y - d::kR7F) < 0.01);
+            }
         }
         CHECK(id != 0);
+        for (int i = 0; i < 4; ++i) CHECK(rule.sideWorks(i, 1, 0)); // observers back
         cmd("r7_drop");
         CHECK(w.seen("上一只还没死", from));
         w.advance(ticks - 1);
@@ -862,6 +1057,37 @@ TEST_CASE("ifd sites: R7 tries the four piston and observer sets until the heads
     CHECK_EQ(w.getB(d::kR7Disp.x, d::kR7Disp.y, d::kR7Disp.z), "minecraft:air");
     for (auto const& l : w.log) CHECK(!has(l, "出错了") && !has(l, "指令失败"));
     for (auto const& c : w.unknown) std::printf("    unknown command: %s\n", c.c_str());
+    CHECK(w.unknown.empty());
+}
+
+TEST_CASE("ifd sites: R7 tells pistons pushing outward from moving ones, and says when a golem is held up off the pit floor") {
+    FakeWorld w;
+    Sites     s(w);
+    w.sites = &s;
+    // Fake game: set 0 pushes the heads out behind the pistons, set 1 into the pit (the 12-05 trial could not tell these apart).
+    R7Rule rule{w};
+    rule.learn(d::kR7Pistons[1]);
+    rule.learn(d::kR7Obs[0]);
+    rule.outwardPistons = 0;
+    w.onSim             = [&] { rule.tick(1, 0); };
+    s.command("go_r7", w.pl);
+    s.command("r7_build", w.pl);
+    w.advance(20 * 30, [&] { return w.seen("可以 r7_fire 了") || w.seen("进去看看"); });
+    CHECK(w.seen("西、东、北、南的活塞往外推，换第 2 种朝向再看"));
+    CHECK(w.seen("活塞反过来才动"));
+    std::vector<std::string> results;
+    for (auto const& r : w.streams["tests"]) results.push_back(r.value("result", ""));
+    CHECK(!results.empty() && results.front() == "outward" && results.back() == "moving");
+    CHECK(w.streams["tests"].front()["outward"][0].get<int>() > 0);
+    // A golem held up a block over the floor (what happened in the trial) is said once and recorded.
+    s.command("r7_drop", w.pl);
+    w.advance(45, [&] { return w.seen("放好了"); });
+    for (auto& [id, e] : w.ents) {
+        if (e.type == GOLEM) e.pos.y = d::kR7F + 1;
+    }
+    w.advance(40);
+    CHECK(w.seen("铁傀儡被托高了，脚在 y=284.00"));
+    CHECK(w.streams["tests"].back().value("kind", "") == "r7_raised");
     CHECK(w.unknown.empty());
 }
 

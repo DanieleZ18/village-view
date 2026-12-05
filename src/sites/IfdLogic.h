@@ -54,6 +54,8 @@ public:
     [[nodiscard]] virtual std::string         block(BlockPos const& p) const = 0; // "minecraft:bed"; empty when not loaded
     [[nodiscard]] virtual std::vector<BlockPos> containers(BlockBox const& box) const = 0; // chests, barrels, hoppers
     [[nodiscard]] virtual std::optional<ContainerInfo> container(BlockPos const& p) const = 0;
+    // What each minecart with hopper within radius of center holds (R1's cart pits, 12-05); read only.
+    [[nodiscard]] virtual std::vector<ContainerInfo> carts(Vec3 const& center, double radius) const = 0;
     [[nodiscard]] virtual std::vector<EntityRef>
                  entities(std::string_view type, Vec3 const& center, double radius) const = 0;
     virtual void remove(std::int64_t id)                                       = 0; // gone without dying or dropping
@@ -152,6 +154,7 @@ private:
     int  villagersIn(Layout const& v) const;
     void removeVillagersIn(Layout const& v, int n);
     void fillVillagers(Layout const& v, Fill& f, int n, std::optional<Vec3> src, std::function<void()> then);
+    void placeBeds(Layout const& v);
     void reportCenterBed(Layout const& v);
 
     // test village
@@ -213,6 +216,8 @@ private:
     void r7Fire(std::optional<Vec3> src);
     void r7FireReport();
     void r7Drop(std::optional<Vec3> src);
+    void r7DropIn(int gen);
+    std::string r7Faces(std::vector<int>* out) const; // the facing_direction each piston really has (testforblock)
     void r7Died(double took, std::string const& cause);
     void r7Check(std::optional<Vec3> src);
     int  r7Tridents() const;
@@ -322,8 +327,13 @@ private:
         std::uint64_t movedAt = 0;
         double        edge    = 0;    // east edge of the village box
         Vec3          at;             // where the golem was last seen
+        // 12-05: the runway goes out to 128 and the last step waits; a golem out of the loaded chunks cannot be read.
+        bool          seen       = true;  // the golem was found in the last reading
+        bool          unseenTold = false; // "cannot be read" said for this step
+        std::uint64_t dwellAt    = 0;     // tick the wait at the far end began (0: not there yet)
     };
     std::optional<T8> mT8;
+    void              t8Record(T8 const& s, bool left, int step, std::optional<double> boxDist, char const* result);
 
     struct R7 {
         int  gen   = 0;     // bumped on build and clear: timers from before are dropped
@@ -333,6 +343,8 @@ private:
             std::uint64_t until  = 0;
             int           seen[4]{}; // times each piston head showed up in its cell
             bool          prev[4]{};
+            int           out[4]{};     // 12-05: times a head showed up behind its piston (pushing outward)
+            bool          prevOut[4]{};
             bool          search = false; // after building: no movement at all tries the next of the four combos
         };
         std::optional<Watch> watch;
@@ -343,9 +355,11 @@ private:
             bool          wet    = false;
             bool          dead   = false;
             bool          warned = false;
+            bool          raised = false; // 12-05: "held up on a piston head" said once
         };
         std::optional<Golem> golem;
-        bool                 firing = false;
+        bool                 firing   = false;
+        bool                 dropping = false; // 12-05: clock stopped, golem being put on the pit floor
     };
     R7 mR7;
 

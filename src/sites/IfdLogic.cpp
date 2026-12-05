@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <format>
+#include <memory>
 #include <set>
 #include <tuple>
 
@@ -42,7 +43,7 @@ bool inT(Vec3 const& l) { return in(l.x, TX - 18, TX + 19) && in(l.z, TZ - 15, T
 
 // Near a site (main.js NEAR): the player has to be here for the site's chunks to be loaded.
 bool near(std::optional<Vec3> const& l, std::string_view zone) {
-    if (zone == "t8" || zone == "t10") return l && in(l->x, 2960, 3160) && in(l->y, 250, 340) && in(l->z, -200, -120);
+    if (zone == "t8" || zone == "t10") return l && in(l->x, 2960, 3181) && in(l->y, 250, 340) && in(l->z, -200, -120);
     if (!l || !in(l->x, 2960, 3040) || !in(l->y, 250, 340)) return false;
     if (zone == "r1") return in(l->z, -40, 40);
     if (zone == "r2") return in(l->z, 40, 120);
@@ -81,9 +82,12 @@ data::Go const* goOf(std::string_view z) {
     return nullptr;
 }
 
-// T8: the golem moves out from the village box's east edge by these many blocks, one step every 40 seconds.
-constexpr int           T8_STEPS[] = {0, 8, 16, 24, 32, 40, 48, 56, 64};
+// T8: the golem moves out from the village box's east edge by data::kT8Steps blocks, one step every 40 seconds.
+// 12-05 trial: it stayed on the list all the way to 64. Now out to 128, then it stays at the far end this long: the
+// village's golem list may drop a golem only after some time away (not found in any source), so the last step waits
+// 10 minutes of game time (about a minute of real time at the 10x the test village reached).
 constexpr std::uint64_t T8_EVERY   = 40 * 20;
+constexpr std::uint64_t T8_DWELL   = 10 * 60 * 20;
 constexpr std::uint64_t T8_JOIN    = 10 * 20; // a golem not on the list this long after capture never joined it
 
 // R7 (12-04): watch the four piston heads this long; warn when a golem lives this long.
@@ -387,7 +391,22 @@ void Sites::r1Check() {
         for (auto const& l : locs) {
             if (auto r = mW.container(l)) rows.push_back({l, *r});
         }
-        auto s   = sumContainers(rows);
+        auto s = sumContainers(rows);
+        // 12-05: the stone brick and magma pits have rails and minecarts with hopper under the layer that holds the golem.
+        // What is still in the carts (the hoppers under them did not pull it out) is counted too and said apart.
+        std::string cartInfo;
+        if (data::kR1CartPits.find(pit.key) != std::string_view::npos) {
+            auto carts   = mW.carts({pit.x + 0.5, static_cast<double>(data::kR1RailY), data::kR1Z + 0.5}, 2.0);
+            int  inCarts = 0, cartPoppy = 0, unknown = 0;
+            for (auto const& c : carts) {
+                if (c.size < 0) ++unknown;
+                inCarts   += c.iron;
+                cartPoppy += c.poppy;
+            }
+            s.iron  += inCarts;
+            s.poppy += cartPoppy;
+            cartInfo = std::format("，矿车 {} 辆、车里还有铁锭 {}{}", carts.size(), inCarts, unknown ? std::format("、{} 辆读不到", unknown) : "");
+        }
         int  n   = mR1Died[i];
         auto per = n ? std::format("，每只平均 {} 个", round1(static_cast<double>(s.iron) / n)) : std::string();
         auto const& kt = mR1Kt[i];
@@ -406,7 +425,7 @@ void Sites::r1Check() {
                 P - 1
             );
         }
-        out.push_back(std::format("{}：死了 {} 只{}，铁锭 {}、虞美人 {}{}{}", PIT_LABEL[i], n, kts, s.iron, s.poppy, per, yInfo));
+        out.push_back(std::format("{}：死了 {} 只{}，铁锭 {}、虞美人 {}{}{}{}", PIT_LABEL[i], n, kts, s.iron, s.poppy, cartInfo, per, yInfo));
     }
     say("R1 结果｜" + join(out, "｜"));
 }
@@ -481,15 +500,16 @@ struct Sites::Layout {
     char const*                 place = "";     // "测试村", "小村"
     char const*                 work  = "";     // what to type next once they are all in: "t_work"
     char const*                 next  = "";     // what to type after taking villagers away: "t_start"
+    char const*                 fill  = "";     // the fill command without the number: "t_v" (12-05)
 };
 
 Sites::Layout const& Sites::testLayout() {
-    static Layout const v{data::kPods, data::kBeds, data::kBedY, data::kPodY, TX, TZ, "t", "测试村", "t_work", "t_start"};
+    static Layout const v{data::kPods, data::kBeds, data::kBedY, data::kPodY, TX, TZ, "t", "测试村", "t_work", "t_start", "t_v"};
     return v;
 }
 
 Sites::Layout const& Sites::smallLayout() {
-    static Layout const v{data::kHPods, data::kHBeds, data::kHBedY, data::kHPodY, data::kHX, data::kHZ, "h", "小村", "h_work", "h_auto_a"};
+    static Layout const v{data::kHPods, data::kHBeds, data::kHBedY, data::kHPodY, data::kHX, data::kHZ, "h", "小村", "h_work", "h_auto_a", "h_v"};
     return v;
 }
 
@@ -536,30 +556,45 @@ void Sites::fillVillagers(Layout const& v, Fill& f, int n, std::optional<Vec3> s
     for (int i = 0; i < count && static_cast<int>(todo.size()) < n - have; ++i) {
         if (!occ[i]) todo.push_back(i);
     }
-    f.filling           = true;
-    int           gen   = ++f.gen;
+    // 12-05 trial: typed by the test village and then flown off to the T8 stand, the far pods' chunks were not loaded, the
+    // brewing stand and the villager were not placed, and it still said all 30 were in. Now each placement checks that the
+    // player is still by the village, and the closing line says how many are in and how many are not.
+    if (have > 0) placeBeds(v); // beds missing after an earlier fill was cut short
+    f.filling     = true;
+    int  gen      = ++f.gen;
+    auto missed   = std::make_shared<int>(0);
+    auto cmdName  = std::format("{}{}", v.fill, n);
     std::uint64_t delay = 0;
-    auto          done  = [this, &f, n, work = v.work, then] {
+    auto done = [this, &v, &f, n, missed, cmdName, then] {
         f.filling = false;
-        say(std::format("{} 个村民放完了，输 {} 让他们上班", n, work));
+        if (*missed == 0) {
+            say(std::format("{} 个村民放完了，输 {} 让他们上班", n, v.work));
+        } else {
+            say(std::format("{}现在 {} 个村民，{} 个没放上", v.place, villagersIn(v), *missed));
+            say(std::format("没放上是人不在{}旁边，回去再输 {} 补上", v.place, cmdName));
+        }
         if (then) then();
     };
+    auto here = [this, &v] { return near(mW.player(), v.zone); };
     if (have == 0) {
         // The first villager gets no workstation yet and only claims the centre bed (the centre is the first claimed POI);
         // the other beds and its brewing stand come 10 seconds later.
         int first = todo.front();
         todo.erase(todo.begin());
         auto const& p = v.pods[first];
-        cmd(std::format("summon villager {} {} {} 0 0 minecraft:spawn_cleric", p.x, v.podY, p.z));
+        if (!cmd(std::format("summon villager {} {} {} 0 0 minecraft:spawn_cleric", p.x, v.podY, p.z))) ++*missed;
         say("先放 1 个村民认中心床，10 秒后放剩下的");
         delay     = 200;
         bool last = todo.empty();
-        after(delay, [this, &v, &f, gen, first, last, done] {
+        after(delay, [this, &v, &f, gen, first, last, done, here, missed, cmdName] {
             if (gen != f.gen) return;
-            reportCenterBed(v);
-            for (std::size_t b = 1; b < v.beds.size(); ++b) {
-                cmd(std::format("setblock {} {} {} {}", v.beds[b].x, v.bedY, v.beds[b].z, data::kBedBlock));
+            if (!here()) { // without the beds the rest would have nothing to claim: stop here
+                ++f.gen;
+                f.filling = false;
+                return say(std::format("人走开了，床没放上，回{}旁边再输 {}", v.place, cmdName));
             }
+            reportCenterBed(v);
+            placeBeds(v);
             auto const& p = v.pods[first];
             cmd(std::format("setblock {} {} {} brewing_stand", p.x, v.podY, p.wz));
             if (last) done();
@@ -568,13 +603,25 @@ void Sites::fillVillagers(Layout const& v, Fill& f, int n, std::optional<Vec3> s
     for (std::size_t k = 0; k < todo.size(); ++k) {
         int  i    = todo[k];
         bool last = k + 1 == todo.size();
-        after(delay + 100 * (k + 1), [this, &v, &f, gen, i, last, done] {
+        after(delay + 100 * (k + 1), [this, &v, &f, gen, i, last, done, here, missed] {
             if (gen != f.gen) return;
             auto const& p = v.pods[i];
-            cmd(std::format("setblock {} {} {} brewing_stand", p.x, v.podY, p.wz));
-            cmd(std::format("summon villager {} {} {} 0 0 minecraft:spawn_cleric", p.x, v.podY, p.z));
+            if (!here()) {
+                ++*missed;
+            } else {
+                cmd(std::format("setblock {} {} {} brewing_stand", p.x, v.podY, p.wz));
+                if (!cmd(std::format("summon villager {} {} {} 0 0 minecraft:spawn_cleric", p.x, v.podY, p.z))) ++*missed;
+            }
             if (last) done();
         });
+    }
+}
+
+// Every bed but the centre bed, where none stands yet (setblock on a bed that is there would fail and say so).
+void Sites::placeBeds(Layout const& v) {
+    for (std::size_t b = 1; b < v.beds.size(); ++b) {
+        if (mW.block({v.beds[b].x, v.bedY, v.beds[b].z}) == "minecraft:bed") continue;
+        cmd(std::format("setblock {} {} {} {}", v.beds[b].x, v.bedY, v.beds[b].z, data::kBedBlock));
     }
 }
 
@@ -1771,7 +1818,10 @@ void Sites::r7Watch(bool search) {
     R7::Watch w;
     w.until  = now() + R7_WATCH;
     w.search = search;
-    for (int i = 0; i < 4; ++i) w.prev[i] = mW.block({data::kR7Heads[i].x, data::kR7F, data::kR7Heads[i].z}) == ARM;
+    for (int i = 0; i < 4; ++i) {
+        w.prev[i]    = mW.block({data::kR7Heads[i].x, data::kR7F, data::kR7Heads[i].z}) == ARM;
+        w.prevOut[i] = mW.block({data::kR7Behind[i].x, data::kR7F, data::kR7Behind[i].z}) == ARM;
+    }
     mR7.watch = w;
 }
 
@@ -1781,19 +1831,42 @@ void Sites::r7Sample() {
         bool arm = mW.block({data::kR7Heads[i].x, data::kR7F, data::kR7Heads[i].z}) == ARM;
         if (arm && !w.prev[i]) ++w.seen[i];
         w.prev[i] = arm;
+        bool out = mW.block({data::kR7Behind[i].x, data::kR7F, data::kR7Behind[i].z}) == ARM;
+        if (out && !w.prevOut[i]) ++w.out[i];
+        w.prevOut[i] = out;
     }
     if (now() >= w.until) r7Verdict();
+}
+
+// 12-05: read back each piston's facing_direction with the vanilla testforblock (read only). -1: none of 0..5 matched.
+std::string Sites::r7Faces(std::vector<int>* out) const {
+    std::vector<std::string> parts;
+    for (int i = 0; i < 4; ++i) {
+        auto const& p    = data::kR7PistonAt[i];
+        int         face = -1;
+        for (int n = 0; n < 6 && face < 0; ++n) {
+            if (mW.run(std::format("testforblock {} {} {} piston [\"facing_direction\"={}]", p.x, data::kR7F, p.z, n))) face = n;
+        }
+        if (out) out->push_back(face);
+        parts.push_back(std::format("{}{}", data::kR7Sides[i], face < 0 ? std::string("读不到") : std::to_string(face)));
+    }
+    return join(parts, "、");
 }
 
 void Sites::r7Verdict() {
     auto w = *mR7.watch;
     mR7.watch.reset();
-    std::vector<std::string> still;
+    // 12-05 trial: both the documented and the reversed piston numbers came back "moving". A head is now also looked for
+    // behind its piston (pushing outward), and the pistons' facing is read back, so the record tells the sets apart.
+    std::vector<std::string> still, outward;
     int                      total = 0;
     for (int i = 0; i < 4; ++i) {
         total += w.seen[i];
-        if (w.seen[i] < 2) still.emplace_back(data::kR7Sides[i]);
+        if (w.out[i] > 0) outward.emplace_back(data::kR7Sides[i]);
+        else if (w.seen[i] < 2) still.emplace_back(data::kR7Sides[i]);
     }
+    std::vector<int> faces;
+    auto             faceText = r7Faces(&faces);
     double perSec = round1(total / 4.0 / (static_cast<double>(R7_WATCH) / 20));
     auto   record = [&](std::string const& result) {
         mW.append(
@@ -1804,16 +1877,29 @@ void Sites::r7Verdict() {
              {"obsFlip", mR7.combo % 2 == 1},
              {"perSec", perSec},
              {"seen", nlohmann::json::array({w.seen[0], w.seen[1], w.seen[2], w.seen[3]})},
+             {"outward", nlohmann::json::array({w.out[0], w.out[1], w.out[2], w.out[3]})},
+             {"faces", faces},
              {"day", mW.today()},
              {"at", mW.clock()}}
         );
     };
+    if (!outward.empty()) {
+        record("outward");
+        if (w.search && mR7.combo < 3) {
+            r7Apply(mR7.combo + 1);
+            say(std::format("{}的活塞往外推，换第 {} 种朝向再看", join(outward, "、"), mR7.combo + 1));
+            return r7Watch(true);
+        }
+        say(std::format("{}的活塞往外推", join(outward, "、")));
+        return say("活塞朝向读到是 " + faceText);
+    }
     if (still.empty()) {
         say(std::format("四个活塞都在动，一秒伸 {} 次", perSec));
         if (w.search && mR7.combo) {
             say(mR7.combo == 1 ? "侦测器反过来才动" : mR7.combo == 2 ? "活塞反过来才动" : "活塞和侦测器都反过来才动");
         }
         if (perSec < 2) say("伸得比半秒一下慢");
+        if (w.search) say("活塞朝向读到是 " + faceText);
         if (w.search) say("可以 r7_fire 了");
         return record("moving");
     }
@@ -1897,23 +1983,66 @@ void Sites::r7FireReport() {
 void Sites::r7Drop(std::optional<Vec3> src) {
     if (!near(where(src), "r7")) return say("人不在 R7 旁边，先输 go_r7");
     if (mR7.golem) return say(mR7.golem->dead ? "上一只的铁还在数，等一下" : "上一只还没死");
+    if (mR7.dropping) return say("正在放，等一下");
+    // 12-05 trial: summoned one block up (284) while the heads came and went, the golem sat on the piston heads and never
+    // reached the trident. Now the clock is stopped first (observers taken away, the pistons pull back), the golem is put on
+    // the pit floor, and the clock goes back on once it stands there. The pit has a lid at kR7Ceil, so it cannot be lifted.
+    runQuiet(data::kR7ObsOff);
+    mR7.dropping = true;
+    say("先停活塞，1 秒后放铁傀儡");
+    after(20, [this, gen = mR7.gen] {
+        if (gen != mR7.gen) return;
+        r7DropIn(gen);
+    });
+}
+
+void Sites::r7DropIn(int gen) {
+    auto clockOn = [this] { runQuiet(data::kR7Obs[mR7.combo % 2]); };
+    std::vector<std::string> out;
+    for (int i = 0; i < 4; ++i) {
+        if (mW.block({data::kR7Heads[i].x, data::kR7F, data::kR7Heads[i].z}) == ARM) out.emplace_back(data::kR7Sides[i]);
+    }
+    if (!out.empty()) {
+        mR7.dropping = false;
+        clockOn();
+        return say(std::format("{}的活塞头没缩回去，没放，再输 r7_drop", join(out, "、")));
+    }
     // Off the centre line on purpose: a whole number would be centred on the block and the golem would stick in the wall.
-    Vec3 at{data::kR7X + 0.95, static_cast<double>(data::kR7F + 1), data::kR7Z + 0.95};
+    Vec3 at{data::kR7X + 0.95, static_cast<double>(data::kR7F), data::kR7Z + 0.95};
     auto base = r7Boxes(nullptr);
-    if (!mW.run(std::format("summon iron_golem {:.2f} {} {:.2f}", at.x, data::kR7F + 1, at.z))) return say("召唤失败");
+    if (!mW.run(std::format("summon iron_golem {:.2f} {} {:.2f}", at.x, data::kR7F, at.z))) {
+        mR7.dropping = false;
+        clockOn();
+        return say("召唤失败");
+    }
+    std::optional<std::int64_t> id;
     for (auto const& e : mW.entities(GOLEM, at, 2.5)) {
         if (mTags.contains(e.id)) continue;
-        mTags[e.id] = {"R7", now(), std::nullopt};
+        id = e.id;
+        break;
+    }
+    if (!id) {
+        mR7.dropping = false;
+        clockOn();
+        return say("召唤了，但没找到那只，计不了时");
+    }
+    after(20, [this, gen, id = *id, base, clockOn] {
+        if (gen != mR7.gen) return;
+        mR7.dropping = false;
+        auto found   = mW.entities(GOLEM, {data::kR7X + 1.0, static_cast<double>(data::kR7F), data::kR7Z + 1.0}, 3.0);
+        auto it      = std::find_if(found.begin(), found.end(), [&](auto const& e) { return e.id == id; });
+        clockOn();
+        if (it == found.end()) return say("放下去的那只找不到了，计不了时");
+        mTags[id] = {"R7", now(), std::nullopt};
         R7::Golem g;
-        g.id      = e.id;
+        g.id      = id;
         g.t0      = now();
         g.base    = base;
         g.wet     = mR7.wet;
         mR7.golem = g;
-        break;
-    }
-    if (!mR7.golem) return say("召唤了，但没找到那只，计不了时");
-    say(mR7.wet ? "丢进去了，泡水的，死了报秒数" : "丢进去了，干的，死了报秒数");
+        if (it->pos.y >= data::kR7F + 0.5) say(std::format("铁傀儡没站到井底，脚在 y={:.2f}", it->pos.y));
+        say(mR7.wet ? "放好了，活塞开了，泡水的，死了报秒数" : "放好了，活塞开了，干的，死了报秒数");
+    });
 }
 
 // The hoppers get three seconds to carry the drops down before the chest is read.
@@ -2041,7 +2170,8 @@ void Sites::t8Start(std::optional<Vec3> src) {
     if (mInstant) return say("现在一刷出来就清掉，先输 t_real");
     if (!mW.villageAround({TX, data::kBedY, TZ})) return say("读不到测试村的村庄，先 t_build、t_v30");
     mT8 = T8{};
-    say("T8 开始，等下一只铁傀儡，每 40 秒往外挪 8 格，最远 64 格");
+    say(std::format("T8 开始，等下一只铁傀儡，每 40 秒往外挪一段，最远 {} 格", std::end(data::kT8Steps)[-1]));
+    say(std::format("到头再停 {} 分钟，一直读名单", T8_DWELL / 1200));
 }
 
 void Sites::t8Capture(std::int64_t id, Vec3 const& at) {
@@ -2059,7 +2189,7 @@ void Sites::t8Capture(std::int64_t id, Vec3 const& at) {
 
 void Sites::t8Move() {
     auto& s  = *mT8;
-    int   d  = T8_STEPS[s.step];
+    int   d  = data::kT8Steps[s.step];
     Vec3  to{std::floor(s.edge) + d + 0.5, static_cast<double>(P + 1), TZ + 0.5};
     bool  ok = mW.run(std::format(
         "tp @e[type=iron_golem,c=1,x={:.2f},y={:.2f},z={:.2f},r=4] {} {} {}",
@@ -2071,60 +2201,91 @@ void Sites::t8Move() {
         to.z
     ));
     if (!ok) {
+        auto last = s;
         mT8.reset();
+        if (last.step > 0 && !last.seen) { // could not be read in the step before either: likely out of the loaded chunks
+            say(std::format("{} 格那段读不到这只，挪不过去，T8 停了", data::kT8Steps[last.step - 1]));
+            return t8Record(last, false, data::kT8Steps[last.step - 1], std::nullopt, "unreadable");
+        }
         return say("没找到那只铁傀儡，T8 停了");
     }
-    s.at      = to;
-    s.movedAt = now();
-    say(std::format("铁傀儡在村庄盒子外 {} 格了，第 {}/{} 段", d, s.step + 1, std::size(T8_STEPS)));
+    s.at         = to;
+    s.movedAt    = now();
+    s.unseenTold = false;
+    say(std::format("铁傀儡在村庄盒子外 {} 格了，第 {}/{} 段", d, s.step + 1, std::size(data::kT8Steps)));
+}
+
+// One tests.jsonl line for T8. result: "left" (off the list while it could be read), "stayed" (still listed at the end),
+// "unseen_off_list" (off the list while the golem could not be read: not counted as leaving), "unreadable".
+void Sites::t8Record(T8 const& s, bool left, int step, std::optional<double> boxDist, char const* result) {
+    nlohmann::json j{{"kind", "t8"}, {"left", left}, {"result", result}, {"step", step}, {"farthest", std::end(data::kT8Steps)[-1]},
+                     {"seconds", (now() - s.movedAt) / 20}, {"day", mW.today()}, {"at", mW.clock()}};
+    if (boxDist) j["boxDist"] = *boxDist;
+    if (s.dwellAt) j["dwellSec"] = (now() - s.dwellAt) / 20;
+    mW.append("tests", j);
 }
 
 void Sites::t8Second() {
     if (!mT8 || mT8->waiting) return;
-    auto& s     = *mT8;
-    auto  found = mW.entities(GOLEM, s.at, 6);
-    auto  it    = std::find_if(found.begin(), found.end(), [&](auto const& e) { return e.id == s.id; });
-    if (it == found.end()) {
-        mT8.reset();
-        return say("跑道上那只没了，T8 停了");
-    }
-    s.at   = it->pos;
-    auto v = mW.villageAround({TX, data::kBedY, TZ});
+    auto& s = *mT8;
+    auto  v = mW.villageAround({TX, data::kBedY, TZ});
     if (!v) {
         mT8.reset();
         return say("读不到测试村的村庄了，T8 停了");
     }
+    auto found = mW.entities(GOLEM, s.at, 6);
+    auto it    = std::find_if(found.begin(), found.end(), [&](auto const& e) { return e.id == s.id; });
+    s.seen     = it != found.end();
+    if (s.seen) s.at = it->pos;
     bool listed = std::find(v->golems.begin(), v->golems.end(), s.id) != v->golems.end();
     if (listed) s.listedOnce = true;
-    auto secs = (now() - s.movedAt) / 20;
-    int  d    = T8_STEPS[s.step];
+    auto secs  = (now() - s.movedAt) / 20;
+    int  d     = data::kT8Steps[s.step];
+    bool atEnd = s.step + 1 == static_cast<int>(std::size(data::kT8Steps));
+    if (!s.seen && !listed && !s.listedOnce) {
+        mT8.reset();
+        return say("跑道上那只没了，T8 停了");
+    }
     if (!listed && !s.listedOnce) {
         if (now() - s.movedAt < T8_JOIN) return;
         s.waiting = true; // never on the list: wait for the next one
         mTags.erase(s.id);
         return say("这只没进名额，等下一只");
     }
+    if (!s.seen && !s.unseenTold) {
+        s.unseenTold = true;
+        say(std::format("{} 格这段读不到这只铁傀儡，可能不在加载范围里", d));
+    }
     if (!listed) {
-        double dist = boxDistance(v->bounds, s.at);
-        say(std::format(
-            "离开名额了，在村庄盒子外 {:.1f} 格，{} 格那一段的第 {} 秒",
-            dist,
-            d,
-            secs
-        ));
-        mW.append("tests", {{"kind", "t8"}, {"left", true}, {"step", d}, {"boxDist", dist}, {"seconds", secs}, {"day", mW.today()}, {"at", mW.clock()}});
+        auto last = s;
         mT8.reset();
-        return;
+        if (!last.seen) { // off the list, but the golem itself cannot be read here: said as it is, not as leaving
+            say(std::format("名单上没它了，可这段读不到它，不算离开名额，{} 格那段的第 {} 秒", d, secs));
+            return t8Record(last, false, d, std::nullopt, "unseen_off_list");
+        }
+        double dist = boxDistance(v->bounds, last.at);
+        if (last.dwellAt) {
+            say(std::format("离开名额了，在村庄盒子外 {:.1f} 格，到头停到第 {} 秒", dist, (now() - last.dwellAt) / 20));
+        } else {
+            say(std::format("离开名额了，在村庄盒子外 {:.1f} 格，{} 格那一段的第 {} 秒", dist, d, secs));
+        }
+        return t8Record(last, true, d, dist, "left");
+    }
+    if (s.dwellAt) { // at the far end, waiting
+        if (now() - s.dwellAt < T8_DWELL) return;
+        auto last = s;
+        mT8.reset();
+        say(std::format("到头停了 {} 分钟还在名单上，盒子外 {} 格", T8_DWELL / 1200, d));
+        return t8Record(last, false, d, std::nullopt, "stayed");
     }
     if (now() - s.movedAt < T8_EVERY) return;
-    if (s.step + 1 < static_cast<int>(std::size(T8_STEPS))) {
+    if (!atEnd) {
         ++s.step;
         t8Move();
         return;
     }
-    say(std::format("挪到盒子外 {} 格，等了 40 秒，还占着名额", d));
-    mW.append("tests", {{"kind", "t8"}, {"left", false}, {"step", d}, {"day", mW.today()}, {"at", mW.clock()}});
-    mT8.reset();
+    s.dwellAt = now();
+    say(std::format("到头了，在盒子外 {} 格停 {} 分钟", d, T8_DWELL / 1200));
 }
 
 void Sites::onGolemDie(std::int64_t id, std::string const& cause) {
@@ -2185,6 +2346,14 @@ void Sites::second() {
     if (!mR3Reported && now() - mR3T0 > 90 * 20) r3Report(true);
     t8Second();
     t10Second();
+    if (mR7.golem && !mR7.golem->dead && !mR7.golem->raised) { // 12-05: held up on a piston head, as in the trial
+        for (auto const& e : mW.entities(GOLEM, {data::kR7X + 1.0, static_cast<double>(data::kR7F), data::kR7Z + 1.0}, 4.0)) {
+            if (e.id != mR7.golem->id || e.pos.y < data::kR7F + 0.9) continue;
+            mR7.golem->raised = true;
+            mW.append("tests", {{"kind", "r7_raised"}, {"y", e.pos.y}, {"seconds", ticksToSec(now() - mR7.golem->t0)}, {"day", mW.today()}, {"at", mW.clock()}});
+            say(std::format("铁傀儡被托高了，脚在 y={:.2f}", e.pos.y));
+        }
+    }
     if (mR7.golem && !mR7.golem->dead && !mR7.golem->warned && now() - mR7.golem->t0 > R7_SLOW) {
         mR7.golem->warned = true;
         say("两分钟还没死，输 r7_check 看看");
@@ -2273,6 +2442,13 @@ void Sites::command(std::string const& m, std::optional<Vec3> src) {
             r1Reset();
             runQuiet(data::kR1Build);
             say("R1 搭好了，输 r1_drop 往六个坑里丢铁傀儡");
+            for (int i = 0; i < kPits; ++i) { // 12-05: nine carts under each of the two cart pits
+                auto const& pit = data::kR1Pits[i];
+                if (data::kR1CartPits.find(pit.key) == std::string_view::npos) continue;
+                auto n = mW.carts({pit.x + 0.5, static_cast<double>(data::kR1RailY), data::kR1Z + 0.5}, 2.0).size();
+                std::string_view label = PIT_LABEL[i];
+                if (n != 9) say(std::format("{}坑下面的矿车有 {} 辆，应该是 9 辆", label.substr(0, label.find("（")), n));
+            }
         });
     } else if (m == "r1_drop") {
         r1Drop(src);
@@ -2441,6 +2617,8 @@ void Sites::command(std::string const& m, std::optional<Vec3> src) {
             say("洞底换回岩浆了");
         });
     } else if (m == "t_v10" || m == "t_v20" || m == "t_v30") {
+        // 12-05: T8 reads the test village's golem list; changing its villagers mid-run changes the village under test.
+        if (mT8) return say("T8 在跑，换村民会改掉正在测的村子，先输 t8_stop");
         tFill(std::atoi(m.c_str() + 3), src);
     } else if (m == "t_work") {
         tWork();
