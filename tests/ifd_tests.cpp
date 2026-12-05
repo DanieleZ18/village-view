@@ -616,7 +616,7 @@ TEST_CASE("ifd sites: go remembers where you came from; unknown names are report
     s.command("t_nope", w.pl);
     CHECK(w.seen("不认识的指令：t_nope"));
     CHECK(std::find(Sites::names().begin(), Sites::names().end(), "t_p5") != Sites::names().end());
-    CHECK_EQ(Sites::names().size(), 79u);
+    CHECK_EQ(Sites::names().size(), 92u); // 12-05: 13 small village names
 }
 
 TEST_CASE("ifd sites: R4 builds the villager safety stand; building again replaces the test villagers") {
@@ -1135,12 +1135,12 @@ TEST_CASE("ifd sites: T9 lays the blocks, counts by column, adds the T9 segments
 
 // ---------- 12-05: help, long auto runs, soul campfire by hand ----------
 
-TEST_CASE("ifd sites: help lists every site in seven lines, R4 and T8 included") {
+TEST_CASE("ifd sites: help lists every site in eight lines, R4, T8 and the small village included") {
     FakeWorld w;
     Sites     s(w);
     w.sites = &s;
     s.command("help", w.pl);
-    CHECK_EQ(w.log.size(), 7u);
+    CHECK_EQ(w.log.size(), 8u);
     std::string all;
     for (auto const& l : w.log) all += l + "\n";
     // Every /ifd name is in the help, except the t_p sizes (listed) and go_t_top's prefix twins.
@@ -1401,5 +1401,318 @@ TEST_CASE("ifd sites: T10 puts an outpost east of the test village, reads the vi
     cmd("t10_clear");
     for (int dist : d::kT10Dists) CHECK_EQ(w.getB(3000 + dist, d::kBedY, TZ), "minecraft:air");
     for (auto const& l : w.log) CHECK(!has(l, "出错了") && !has(l, "不认识的指令") && !has(l, "全失败了"));
+    CHECK(w.unknown.empty());
+}
+
+// ---------- 12-05: the small village (T12 platform height, T13 floor material) ----------
+
+namespace {
+
+int const HX = d::kHX, HZ = d::kHZ, HY = d::kHBedY;
+
+// Fake rule for the small village, like simTick: with 10 villagers and 20 beds there and the player near, a golem spawns
+// 1 tick in 700 on the topmost block of a random column of the 17x17, feet at most 6 blocks above or below the bed; glass
+// is not stood on (the iron farm episode's #9), the bed neither (#28), a bottom slab puts the feet half a block down.
+// Not the game's rule: only the flow is tested.
+void smallSim(FakeWorld& w) {
+    if (w.rand() >= 1.0 / 700) return;
+    if (std::abs(w.pl.z - HZ) > 60) return;
+    int vill = static_cast<int>(w.entities(VILLAGER, {HX + 15.0, HY + 1.0, HZ + 0.0}, 12).size());
+    int beds = 0;
+    for (auto const& [k, v] : w.blocks) {
+        auto [x, y, z] = k;
+        beds += v == "minecraft:bed" && y == HY && std::abs(z - HZ) < 12 && x >= HX - 1 && x < HX + 25 ? 1 : 0;
+    }
+    if (vill < 10 || beds < 20) return;
+    int x = HX + static_cast<int>(std::floor(w.rand() * 17)) - 8;
+    int z = HZ + static_cast<int>(std::floor(w.rand() * 17)) - 8;
+    for (int y = HY + 5; y >= HY - 7; --y) {
+        auto b = w.getB(x, y, z);
+        if (b == "minecraft:air") continue;
+        if (b == "minecraft:glass" || b == "minecraft:bed") return;
+        double feet = y + 1;
+        if (b == "minecraft:stone_brick_slab" && has(w.states[{x, y, z}], "bottom")) feet = y + 0.5;
+        w.spawn(GOLEM, {x + 0.5, feet, z + 0.5});
+        return;
+    }
+}
+
+// The game's village as /vv probe would read it: the initial box around the centre bed, 20 bed POIs, one claimed per villager.
+std::vector<vv::VillageSnapshot> smallVillage(FakeWorld const& w) {
+    auto in = w.entities(VILLAGER, {HX + 15.0, HY + 1.0, HZ + 0.0}, 12);
+    if (in.empty()) return {};
+    vv::VillageSnapshot v;
+    v.bounds = {
+        {HX - 32.0, HY - 12.0, HZ - 32.0},
+        {HX + 32.0, HY + 12.0, HZ + 32.0}
+    };
+    int i = 0;
+    for (auto const& b : d::kHBeds) {
+        if (w.getB(b.x, HY, b.z) != "minecraft:bed") continue;
+        vv::PoiInfo p;
+        p.pos  = {b.x, HY, b.z};
+        p.kind = 0;
+        if (i < static_cast<int>(in.size())) p.ownerId = in[i].id;
+        ++i;
+        v.pois.push_back(p);
+    }
+    for (auto const& e : in) v.villagers.push_back({e.id, 0});
+    return {v};
+}
+
+} // namespace
+
+TEST_CASE("ifd data: the small village keeps beds and pods 10+ blocks off the centre bed; seven layers of 277 cells; six floors of 35") {
+    CHECK_EQ(std::size(d::kHPods), 10u);
+    CHECK_EQ(std::size(d::kHBeds), 20u);
+    CHECK(d::kHBeds[0].x == HX && d::kHBeds[0].z == HZ);
+    for (std::size_t i = 1; i < std::size(d::kHBeds); ++i) CHECK(d::kHBeds[i].x >= HX + 10);
+    for (auto const& p : d::kHPods) CHECK(p.x >= HX + 10 && std::max(std::abs(p.x - HX), std::abs(p.z - HZ)) <= 32);
+    CHECK(std::max(std::abs(d::kHPods[0].x - HX), std::abs(d::kHPods[0].z - HZ)) <= 16); // the first villager sees the centre bed
+    FakeWorld w;
+    for (auto c : d::kHBuild) w.run(std::string(c));
+    CHECK_EQ(w.getB(HX, HY, HZ), "minecraft:bed");
+    auto count = [&](int y, char const* type) {
+        int n = 0;
+        for (int dx = -8; dx <= 8; ++dx)
+            for (int dz = -8; dz <= 8; ++dz) n += w.getB(HX + dx, y, HZ + dz) == type ? 1 : 0;
+        return n;
+    };
+    for (std::size_t i = 0; i < std::size(d::kHFeet); ++i) {
+        for (auto c : d::kHLevel[i]) w.run(std::string(c));
+        CHECK_EQ(d::kHPlatY[i] + 1 - HY, d::kHFeet[i]);
+        CHECK_EQ(count(d::kHPlatY[i], "minecraft:stone_bricks"), 277);
+        int others = 0;
+        for (auto y : d::kHPlatY) others += y == d::kHPlatY[i] ? 0 : count(y, "minecraft:stone_bricks");
+        CHECK_EQ(others, 0);
+        CHECK_EQ(w.getB(HX, HY, HZ), "minecraft:bed"); // the centre bed is never touched
+    }
+    for (auto c : d::kHFloor) w.run(std::string(c));
+    CHECK_EQ(count(d::kHFloorY, "minecraft:stone_brick_slab"), 70);
+    CHECK_EQ(count(d::kHFloorY, "minecraft:glowstone"), 35);
+    CHECK_EQ(count(d::kHFloorY, "minecraft:sea_lantern"), 35);
+    CHECK_EQ(count(d::kHFloorY, "minecraft:glass"), 35);
+    CHECK_EQ(count(d::kHFloorY, "minecraft:stone_bricks"), 35);
+    CHECK_EQ(count(d::kHPlatY[6], "minecraft:stone_bricks"), 0); // the last T12 layer went
+    CHECK(has(w.states[{d::kHPatches[0].x1, d::kHFloorY, d::kHPatches[0].z1}], "\"top\""));
+    CHECK(has(w.states[{d::kHPatches[1].x1, d::kHFloorY, d::kHPatches[1].z1}], "\"bottom\""));
+    CHECK_EQ(std::string(d::kHFloorNames[d::kHFloorRef]), "石砖");
+    CHECK(w.unknown.empty());
+}
+
+TEST_CASE("ifd stats: T13 compares each floor's golems per cell with the stone bricks' and says when the sample is enough") {
+    std::vector<vv::ifd::FloorPatch> patches{
+        {0, -8, -8, -2, -4},
+        {1,  2, -8,  8, -4},
+        {2, -8,  4, -2,  8}
+    };
+    std::string_view const           names[] = {"上半砖", "玻璃", "石砖"};
+    std::map<std::pair<int, int>, int> cols{
+        {{-8, -8}, 20}, // 上半砖 40 in all
+        {{-2, -4}, 20},
+        {{-8, 4},  25}, // 石砖 30 in all
+        {{-2, 8},  5 },
+        {{0, 0},   2 }, // between the patches
+    };
+    auto st = vv::ifd::floorStats(cols, patches, names, 2);
+    CHECK_EQ(st.total, 70);
+    CHECK_EQ(st.outside, 2);
+    CHECK_EQ(st.rows[0].cells, 35);
+    CHECK_EQ(st.rows[0].golems, 40);
+    CHECK_EQ(st.rows[1].golems, 0);
+    CHECK_EQ(st.rows[2].golems, 30);
+    CHECK(std::abs(st.rows[1].expected - 30) < 1e-9); // glass at the stone bricks' rate
+    CHECK(!st.enough);                                  // 30 < 40 on the stone bricks
+    CHECK_EQ(st.more, 24);                              // 10 more on the stone bricks, 72 / 30 golems in all per one there
+    auto lines = vv::ifd::floorLines(st, 1, 2);
+    CHECK(lines.front() == "T13 地板：一共 70 只，每种和石砖那块比");
+    CHECK(lines[1] == "上半砖：35 格刷了 40 只，每格 1.1 只，照石砖该有 30 只");
+    CHECK(lines[2] == "玻璃：35 格刷了 0 只，每格 0 只，照石砖该有 30 只");
+    CHECK(lines[3] == "石砖：35 格刷了 30 只，每格 0.9 只");
+    CHECK(lines[4] == "不在地板上的 2 只");
+    CHECK(lines.back() == "样本还不够，大约还要刷 24 只");
+    cols[{-8, 5}] = 10; // the stone bricks reach 40
+    st = vv::ifd::floorStats(cols, patches, names, 2);
+    CHECK(st.enough && st.more == 0);
+    CHECK(vv::ifd::floorLines(st, 2, 2).front() == "T13 地板：2 段一共 80 只，每种和石砖那块比");
+
+    vv::ifd::Result r;
+    r.label   = "T12｜脚比床低 6 格";
+    r.sec     = 720;
+    r.spawned = 25;
+    CHECK(vv::ifd::hLineShort(r) == "T12 脚比床低 6 格：12 分 0 秒 25 只，每小时 125，都在平台上");
+    r.outside = 3;
+    r.note    = "中途停了";
+    CHECK(vv::ifd::hLineShort(r) == "T12 脚比床低 6 格：12 分 0 秒 25 只，每小时 125，不在平台上 3 只，中途停了");
+    r.ys = {{276, 22}, {280, 3}};
+    auto back = vv::ifd::resultFromJson(vv::ifd::toJson(r));
+    CHECK(back.ys == r.ys);
+    CHECK(!vv::ifd::toJson(r).contains("cols")); // only T9 and T13 rows carry the columns
+}
+
+TEST_CASE("ifd sites: the small village runs T12's seven layers and T13's floor, counting golems by layer and by floor patch") {
+    FakeWorld w;
+    Sites     s(w);
+    w.sites        = &s;
+    w.villagesRule = [&] { return smallVillage(w); };
+    w.onSim        = [&] { smallSim(w); };
+    auto cmd       = [&](char const* n) { s.command(n, w.pl); };
+
+    cmd("h_build"); // not by the site: only a hint
+    CHECK(w.seen("人不在场地旁边，先输 go_h"));
+    cmd("go_h");
+    CHECK(w.seen("到小村看台了，等 3 秒再输 h_build"));
+    cmd("h_build");
+    CHECK(w.seen("小村搭好了，接着输 h_v10 放村民"));
+    CHECK_EQ(w.getB(HX, HY, HZ), "minecraft:bed");
+    cmd("h_v10");
+    w.advance(20 * 120, [&] { return w.seen("小村村民"); });
+    CHECK(w.seen("中心床认上了，中心在床头 (3000, 282, -560)"));
+    CHECK(w.seen("10 个村民放完了，输 h_work 让他们上班"));
+    CHECK(w.seen("小村中心在床头 (3000, 282, -560)"));
+    CHECK(w.seen("小村 20 张床，认了 10 张"));
+    CHECK(w.seen("小村村民 10 个"));
+    CHECK_EQ(w.count(VILLAGER), 10);
+    CHECK_EQ(w.countBlocks("minecraft:bed"), 20);
+    CHECK_EQ(w.countBlocks("minecraft:brewing_stand"), 10);
+    CHECK(w.streams["tests"].back().value("kind", "") == "h_read" && w.streams["tests"].back().value("beds", 0) == 20);
+    cmd("h_work");
+    CHECK(w.seen("时间拨好了，15 秒后上班"));
+
+    // T12: seven layers, one after the other.
+    auto k0 = w.log.size();
+    cmd("h_auto_a");
+    CHECK(w.seen("自动跑开始：T12，平台七个高度，一共 7 段，每段 25 只或 20 分钟", k0));
+    CHECK(w.board.contains("自动·共几段") && w.board["自动·共几段"] == 7);
+    k0         = w.log.size();
+    bool doneA = w.advance(20L * 60 * 60 * 5, [&] { return w.seen("自动跑完了", k0); });
+    auto lines = w.startingWith({"T12 "}, k0);
+    CHECK(doneA);
+    CHECK_EQ(lines.size(), 7u);
+    char const* heads[] = {"T12 脚比床低 6 格：", "T12 脚比床低 4 格：", "T12 脚比床低 2 格：", "T12 脚和床平齐：",
+                           "T12 脚比床高 2 格：", "T12 脚比床高 4 格：", "T12 脚比床高 6 格："};
+    for (std::size_t i = 0; i < lines.size() && i < 7; ++i) {
+        CHECK(lines[i].starts_with(heads[i]));
+        CHECK(has(lines[i], "都在平台上"));
+    }
+    CHECK(w.seen("第 4/7 段开始：T12 脚和床平齐", k0));
+    std::vector<nlohmann::json> t12;
+    for (auto const& j : w.streams["tests"]) {
+        if (j.value("kind", "") == "t12") t12.push_back(j);
+    }
+    CHECK_EQ(t12.size(), 7u);
+    for (std::size_t i = 0; i < t12.size() && i < 7; ++i) {
+        CHECK_EQ(t12[i].value("foot", 99), d::kHFeet[i]);
+        CHECK_EQ(t12[i].value("area", 0), 277);
+        CHECK(t12[i]["ys"].size() == 1u && t12[i]["ys"].contains(std::to_string(d::kHPlatY[i] + 1)));
+    }
+    CHECK(w.countBlocks("minecraft:gold_block") > 0); // the last layer's gold
+    CHECK(!w.board.contains("自动·共几段"));
+
+    // T13: one floor of six patches, stops by itself once every floor expects 40 at the stone bricks' rate.
+    cmd("go_h_top");
+    k0 = w.log.size();
+    cmd("h_auto_b");
+    CHECK(w.seen("自动跑开始：T13，地板六种，一共 1 段，样本够了自己停", k0));
+    bool doneB = w.advance(20L * 60 * 60 * 5, [&] { return w.seen("自动跑完了", k0); });
+    CHECK(doneB);
+    CHECK(w.seen("T13 样本够了", k0));
+    auto t13 = w.startingWith({"T13 地板："}, k0);
+    CHECK(t13.size() == 1u && has(t13[0], "都在平台上"));
+    nlohmann::json floor;
+    for (auto const& j : w.streams["tests"]) {
+        if (j.value("kind", "") == "t13_floor") floor = j;
+    }
+    CHECK(floor.value("enough", false));
+    CHECK(floor["rows"].size() == 6u && floor["rows"][4].value("golems", -1) == 0); // glass
+    CHECK(floor["rows"].size() == 6u && floor["rows"][5].value("golems", 0) >= 40);  // stone bricks
+    auto seg = std::find_if(w.streams["tests"].begin(), w.streams["tests"].end(), [](auto const& j) { return j.value("kind", "") == "t13"; });
+    CHECK(seg != w.streams["tests"].end() && (*seg)["ys"].contains(std::to_string(d::kHFloorY)) && (*seg)["ys"].contains(std::to_string(d::kHFloorY + 1)));
+
+    k0 = w.log.size();
+    cmd("h_show");
+    CHECK(w.seen("小村结果一共 8 段：", k0));
+    CHECK(w.seen("玻璃：35 格刷了 0 只", k0));
+    CHECK(w.seen("样本够了", k0));
+    k0 = w.log.size();
+    cmd("h_auto_b");
+    CHECK(w.seen("T13 样本已经够了，要重测先输 h_forget", k0));
+
+    // Gold maps: seven layers and the floor, then the floor is back.
+    k0          = w.log.size();
+    int maxGold = 0;
+    cmd("h_maps");
+    CHECK(w.seen("金块图一共 8 张，每张停 8 秒", k0));
+    w.advance(20 * 200, [&] {
+        maxGold = std::max(maxGold, w.countBlocks("minecraft:gold_block"));
+        return w.seen("金块图放完了", k0);
+    });
+    CHECK(w.seen("金块图 8/8：T13 地板", k0));
+    CHECK(maxGold >= 5);
+    CHECK_EQ(w.countBlocks("minecraft:gold_block"), 0);
+    CHECK_EQ(w.getB(d::kHPatches[4].x1, d::kHFloorY, d::kHPatches[4].z1), "minecraft:glass");
+
+    // Results survive leaving and re-entering the world.
+    {
+        Sites again(w);
+        k0 = w.log.size();
+        again.command("h_show", w.pl);
+        CHECK(w.seen("小村结果一共 8 段：", k0));
+    }
+    cmd("h_forget");
+    k0 = w.log.size();
+    cmd("h_show");
+    CHECK(w.seen("小村还没计过时", k0));
+    cmd("h_clear");
+    CHECK_EQ(w.count(VILLAGER), 0);
+    CHECK_EQ(w.getB(HX, HY, HZ), "minecraft:air");
+
+    for (auto const& l : w.log) {
+        bool bad = has(l, "出错了") || has(l, "不认识的指令") || has(l, "全失败了");
+        if (bad) std::printf("    chat: %s\n", l.c_str());
+        CHECK(!bad);
+    }
+    for (auto const& c : w.unknown) std::printf("    unknown command: %s\n", c.c_str());
+    CHECK(w.unknown.empty());
+    dump(lines);
+    dump(t13);
+}
+
+TEST_CASE("ifd sites: the small village and the test village do not auto run together; leaving pauses, clearing stops it") {
+    FakeWorld w;
+    Sites     s(w);
+    w.sites        = &s;
+    w.villagesRule = [&] { return smallVillage(w); };
+    w.onSim        = [&] { smallSim(w); };
+    auto cmd       = [&](char const* n) { s.command(n, w.pl); };
+    cmd("go_h");
+    auto k0 = w.log.size();
+    cmd("h_auto_a");
+    CHECK(w.seen("小村现在 0 个村民，先输 h_v10", k0));
+    cmd("h_build");
+    cmd("h_v10");
+    w.advance(20 * 120, [&] { return w.seen("小村村民"); });
+    cmd("h_work");
+    cmd("h_auto_a");
+    k0 = w.log.size();
+    cmd("h_v10"); // blocked while running
+    CHECK(w.seen("小村正在自动跑，先输 h_auto_stop", k0));
+    k0 = w.log.size();
+    cmd("t_auto_a");
+    CHECK(w.seen("小村正在自动跑，先输 h_auto_stop", k0));
+    w.advance(20L * 60 * 30, [&] { return w.seen("第 1/7 段开始"); });
+    CHECK(w.seen("第 1/7 段开始"));
+    w.pl = {3000.5, 300, -100};
+    w.advance(20 * 120);
+    CHECK(w.seen("人离开看台了"));
+    cmd("go_h");
+    w.advance(40);
+    CHECK(w.seen("回到看台了"));
+    k0 = w.log.size();
+    cmd("h_build"); // rebuilding stops the run
+    CHECK(w.seen("小村重搭或拆了，自动跑停了", k0));
+    k0 = w.log.size();
+    cmd("h_auto_stop");
+    CHECK(w.seen("没在自动跑", k0));
     CHECK(w.unknown.empty());
 }

@@ -67,7 +67,8 @@ struct Segment {
     std::optional<std::uint64_t>     firstT;
     std::string                      note;
     bool                             blocks = false;           // T9: the platform had the test blocks on it
-    std::map<std::pair<int, int>, int> cols;                   // T9: (dx, dz) column from the centre -> golems, any height
+    std::map<std::pair<int, int>, int> cols;                   // T9, T13: (dx, dz) column from the centre -> golems, any height
+    std::map<int, int>               ys;                       // small village (12-05): feet block y -> golems
 };
 
 struct Result {
@@ -87,6 +88,7 @@ struct Result {
     std::string                      at; // "HH:MM" when it ended
     bool                             blocks = false;
     std::map<std::pair<int, int>, int> cols;
+    std::map<int, int>               ys;
 };
 
 double      segSec(Segment const& s, std::uint64_t now);
@@ -134,6 +136,41 @@ BlockStats blockStats(
 );
 std::vector<std::string> blockLines(BlockStats const& s, int segments);
 nlohmann::json           toJson(BlockStats const& s);
+
+// ---------- small village: T12 platform height, T13 floor material (12-05) ----------
+// One short chat line per small village segment, from its label ("T12｜脚比床低 6 格" -> "T12 脚比床低 6 格"):
+// "T12 脚比床低 6 格：12 分 0 秒 25 只，每小时 125，都在平台上" (or "，不在平台上 3 只").
+std::string hLineShort(Result const& r);
+
+struct FloorPatch {
+    int kind = 0;
+    int x1 = 0, z1 = 0, x2 = 0, z2 = 0; // from the centre, both ends included
+};
+struct FloorRow {
+    std::string name;
+    int         cells = 0, golems = 0;
+    double      perCell  = 0; // golems per cell, one decimal
+    double      expected = 0; // what the reference floor's golems per cell gives for as many cells
+};
+struct FloorStats {
+    int                   total = 0, outside = 0; // golems on a patch's column; golems elsewhere
+    double                refPerCell = 0;
+    bool                  enough     = false; // every kind's cells expect kFloorEnough or more at the reference's rate
+    int                   more       = 0;     // about how many more golems until enough
+    std::vector<FloorRow> rows;
+};
+// A kind's cells at the reference floor's rate: at 40 expected, a floor half as fast (20) is more than 2 sigma off,
+// and a floor where nothing spawns is beyond doubt. The line is ours (12-05), the user has not set it.
+inline constexpr double kFloorEnough = 40;
+// cols: (dx, dz) from the centre -> golems; ref: the kind every other one is compared with (stone bricks).
+FloorStats floorStats(
+    std::map<std::pair<int, int>, int> const& cols,
+    std::span<FloorPatch const>               patches,
+    std::span<std::string_view const>         names,
+    int                                       ref
+);
+std::vector<std::string> floorLines(FloorStats const& s, int segments, int ref);
+nlohmann::json           toJson(FloorStats const& s);
 
 // ---------- main tower counter ----------
 struct Counter {

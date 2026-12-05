@@ -49,6 +49,7 @@ bool near(std::optional<Vec3> const& l, std::string_view zone) {
     if (zone == "r3") return in(l->z, 120, 200);
     if (zone == "r4") return in(l->z, 200, 280);
     if (zone == "r7") return in(l->z, 280, 360);
+    if (zone == "h") return in(l->z, -640, -480); // small village (12-05)
     return in(l->z, -200, -120);
 }
 
@@ -61,6 +62,7 @@ data::Zone const* zoneOf(std::string_view z) {
     if (z == "t8") return &data::kZone_t8;
     if (z == "r7") return &data::kZone_r7;
     if (z == "t10") return &data::kZone_t10;
+    if (z == "h") return &data::kZone_h;
     return nullptr;
 }
 
@@ -74,6 +76,8 @@ data::Go const* goOf(std::string_view z) {
     if (z == "t8") return &data::kGo_t8;
     if (z == "r7") return &data::kGo_r7;
     if (z == "t10") return &data::kGo_t10;
+    if (z == "h") return &data::kGo_h;
+    if (z == "h_top") return &data::kGo_h_top;
     return nullptr;
 }
 
@@ -177,6 +181,9 @@ std::vector<std::string> const& Sites::names() {
             "t8_start",  "t8_stop",   "t8_clear",   "go_r7",       "r7_build",   "r7_fire",    "r7_wet",
             "r7_dry",    "r7_drop",   "r7_check",   "r7_kick",     "r7_clear",   "t_blocks",
             "t_soul",    "t_long",    "go_t10",     "t10_read",    "t10_clear",
+            // small village (12-05)
+            "go_h",      "go_h_top",  "h_build",    "h_v10",       "h_work",     "h_read",     "h_auto_a",
+            "h_auto_b",  "h_auto_stop", "h_show",   "h_maps",      "h_forget",   "h_clear",
         };
         for (int dist : data::kT10Dists) v.push_back(std::format("t10_{}", dist));
         for (int s : data::kSizes) v.push_back(std::format("t_p{}", s));
@@ -276,7 +283,7 @@ void Sites::countStart(std::optional<Vec3> src) {
 }
 
 void Sites::board(bool force) {
-    if (!mC.origin && !mSeg && !mAuto && !force) return;
+    if (!mC.origin && !mSeg && !mAuto && !mHSeg && !mHAuto && !force) return;
     if (!mBoardReady) {
         mW.run("scoreboard objectives remove ifd");
         if (!mW.run("scoreboard objectives add ifd dummy \"刷铁塔\"")) return;
@@ -307,9 +314,18 @@ void Sites::board(bool force) {
         rows.emplace_back("测试村·刷出", mSeg->spawned);
         if (s >= 300) rows.emplace_back("测试村·每小时", static_cast<int>(jsRound(mSeg->spawned * 3600 / s)));
     }
+    if (mHSeg) { // small village (12-05)
+        double s = segSec(*mHSeg, now());
+        rows.emplace_back("小村·分", static_cast<int>(std::floor(s / 60)));
+        rows.emplace_back("小村·刷出", mHSeg->spawned);
+        if (s >= 300) rows.emplace_back("小村·每小时", static_cast<int>(jsRound(mHSeg->spawned * 3600 / s)));
+    }
     if (mAuto) {
         rows.emplace_back("自动·第几段", static_cast<int>(mAuto->i) + 1);
         rows.emplace_back("自动·共几段", static_cast<int>(mAuto->list.size()));
+    } else if (mHAuto) {
+        rows.emplace_back("自动·第几段", static_cast<int>(mHAuto->i) + 1);
+        rows.emplace_back("自动·共几段", static_cast<int>(mHAuto->list.size()));
     }
     for (auto it = mBoardRows.begin(); it != mBoardRows.end();) {
         bool keep = std::any_of(rows.begin(), rows.end(), [&](auto const& r) { return r.first == it->first; });
@@ -454,108 +470,140 @@ void Sites::r3Status() {
     ));
 }
 
-// ---------- test village ----------
+// ---------- villages the sites lay out: test village, small village (12-05) ----------
 
-bool Sites::podHas(int i) const {
-    auto const& p = data::kPods[i];
-    return !mW.entities(VILLAGER, {p.x + 0.5, static_cast<double>(data::kPodY), p.z + 0.5}, 1.2).empty();
+struct Sites::Layout {
+    std::span<data::Pod const>  pods;
+    std::span<data::Cell const> beds; // heads; the first is the centre bed
+    int                         bedY = 0, podY = 0;
+    int                         cx = 0, cz = 0; // centre bed head
+    char const*                 zone  = "";     // near(): "t", "h"
+    char const*                 place = "";     // "测试村", "小村"
+    char const*                 work  = "";     // what to type next once they are all in: "t_work"
+    char const*                 next  = "";     // what to type after taking villagers away: "t_start"
+};
+
+Sites::Layout const& Sites::testLayout() {
+    static Layout const v{data::kPods, data::kBeds, data::kBedY, data::kPodY, TX, TZ, "t", "测试村", "t_work", "t_start"};
+    return v;
 }
 
-int Sites::tVillagers() const {
+Sites::Layout const& Sites::smallLayout() {
+    static Layout const v{data::kHPods, data::kHBeds, data::kHBedY, data::kHPodY, data::kHX, data::kHZ, "h", "小村", "h_work", "h_auto_a"};
+    return v;
+}
+
+bool Sites::podHas(Layout const& v, int i) const {
+    auto const& p = v.pods[i];
+    return !mW.entities(VILLAGER, {p.x + 0.5, static_cast<double>(v.podY), p.z + 0.5}, 1.2).empty();
+}
+
+int Sites::villagersIn(Layout const& v) const {
     int n = 0;
-    for (int i = 0; i < static_cast<int>(std::size(data::kPods)); ++i) n += podHas(i) ? 1 : 0;
+    for (int i = 0; i < static_cast<int>(v.pods.size()); ++i) n += podHas(v, i) ? 1 : 0;
     return n;
 }
 
-std::string Sites::tLabel() const {
-    char const* kill = mInstant ? "一刷出来就清掉" : mKill == "fire" ? "水推到营火上烧" : mKill == "soul" ? "水推到灵魂营火上烧" : "水推进岩浆";
-    return std::format("村民 {}｜平台 {}｜{}", tVillagers(), platName(2 * mPlat + 1, mWet), kill);
-}
-
 // From the pods far from the centre; the brewing stand goes back to glass, the beds stay.
-void Sites::removeVillagers(int n) {
-    int  count = static_cast<int>(std::size(data::kPods));
+void Sites::removeVillagersIn(Layout const& v, int n) {
+    int               count = static_cast<int>(v.pods.size());
     std::vector<bool> occ(count);
-    int  have = 0;
-    for (int i = 0; i < count; ++i) have += (occ[i] = podHas(i)) ? 1 : 0;
+    int               have = 0;
+    for (int i = 0; i < count; ++i) have += (occ[i] = podHas(v, i)) ? 1 : 0;
     int k = have - n;
     for (int i = count - 1; i >= 0 && k > 0; --i) {
         if (!occ[i]) continue;
-        auto const& p = data::kPods[i];
-        cmd(std::format("kill @e[type=villager_v2,x={},y={},z={},dx=0,dy=1,dz=0]", p.x, data::kPodY, p.z));
-        cmd(std::format("setblock {} {} {} glass", p.x, data::kPodY, p.wz));
+        auto const& p = v.pods[i];
+        cmd(std::format("kill @e[type=villager_v2,x={},y={},z={},dx=0,dy=1,dz=0]", p.x, v.podY, p.z));
+        cmd(std::format("setblock {} {} {} glass", p.x, v.podY, p.wz));
         --k;
     }
 }
 
-void Sites::tFill(int n, std::optional<Vec3> src) {
-    if (!near(where(src), "t")) return say("人不在测试村旁边，先输 go_t");
-    if (mFilling) return say("还在放村民，放完再输");
-    int               count = static_cast<int>(std::size(data::kPods));
+void Sites::fillVillagers(Layout const& v, Fill& f, int n, std::optional<Vec3> src, std::function<void()> then) {
+    if (!near(where(src), v.zone)) return say(std::format("人不在{}旁边，先输 go_{}", v.place, v.zone));
+    if (f.filling) return say("还在放村民，放完再输");
+    int               count = static_cast<int>(v.pods.size());
     std::vector<bool> occ(count);
     int               have = 0;
-    for (int i = 0; i < count; ++i) have += (occ[i] = podHas(i)) ? 1 : 0;
-    mNotified = false;
+    for (int i = 0; i < count; ++i) have += (occ[i] = podHas(v, i)) ? 1 : 0;
     if (have > n) {
-        removeVillagers(n);
-        return say(std::format("撤到 {} 个村民了，直接 t_start", n));
+        removeVillagersIn(v, n);
+        return say(std::format("撤到 {} 个村民了，直接 {}", n, v.next));
     }
     if (have == n) return say(std::format("现在就是 {} 个村民", n));
     std::vector<int> todo;
     for (int i = 0; i < count && static_cast<int>(todo.size()) < n - have; ++i) {
         if (!occ[i]) todo.push_back(i);
     }
-    mFilling        = true;
-    int           gen   = ++mFillGen;
+    f.filling           = true;
+    int           gen   = ++f.gen;
     std::uint64_t delay = 0;
-    auto          done  = [this, n] {
-        mFilling = false;
-        say(std::format("{} 个村民放完了，输 t_work 让他们上班", n));
+    auto          done  = [this, &f, n, work = v.work, then] {
+        f.filling = false;
+        say(std::format("{} 个村民放完了，输 {} 让他们上班", n, work));
+        if (then) then();
     };
     if (have == 0) {
         // The first villager gets no workstation yet and only claims the centre bed (the centre is the first claimed POI);
-        // the other 29 beds and its brewing stand come 10 seconds later.
+        // the other beds and its brewing stand come 10 seconds later.
         int first = todo.front();
         todo.erase(todo.begin());
-        auto const& p = data::kPods[first];
-        cmd(std::format("summon villager {} {} {} 0 0 minecraft:spawn_cleric", p.x, data::kPodY, p.z));
+        auto const& p = v.pods[first];
+        cmd(std::format("summon villager {} {} {} 0 0 minecraft:spawn_cleric", p.x, v.podY, p.z));
         say("先放 1 个村民认中心床，10 秒后放剩下的");
-        delay      = 200;
-        bool last  = todo.empty();
-        after(delay, [this, gen, first, last, done] {
-            if (gen != mFillGen) return;
-            reportCenterBed();
-            for (std::size_t b = 1; b < std::size(data::kBeds); ++b) {
-                cmd(std::format("setblock {} {} {} {}", data::kBeds[b].x, data::kBedY, data::kBeds[b].z, data::kBedBlock));
+        delay     = 200;
+        bool last = todo.empty();
+        after(delay, [this, &v, &f, gen, first, last, done] {
+            if (gen != f.gen) return;
+            reportCenterBed(v);
+            for (std::size_t b = 1; b < v.beds.size(); ++b) {
+                cmd(std::format("setblock {} {} {} {}", v.beds[b].x, v.bedY, v.beds[b].z, data::kBedBlock));
             }
-            auto const& p = data::kPods[first];
-            cmd(std::format("setblock {} {} {} brewing_stand", p.x, data::kPodY, p.wz));
+            auto const& p = v.pods[first];
+            cmd(std::format("setblock {} {} {} brewing_stand", p.x, v.podY, p.wz));
             if (last) done();
         });
     }
     for (std::size_t k = 0; k < todo.size(); ++k) {
         int  i    = todo[k];
         bool last = k + 1 == todo.size();
-        after(delay + 100 * (k + 1), [this, gen, i, last, done] {
-            if (gen != mFillGen) return;
-            auto const& p = data::kPods[i];
-            cmd(std::format("setblock {} {} {} brewing_stand", p.x, data::kPodY, p.wz));
-            cmd(std::format("summon villager {} {} {} 0 0 minecraft:spawn_cleric", p.x, data::kPodY, p.z));
+        after(delay + 100 * (k + 1), [this, &v, &f, gen, i, last, done] {
+            if (gen != f.gen) return;
+            auto const& p = v.pods[i];
+            cmd(std::format("setblock {} {} {} brewing_stand", p.x, v.podY, p.wz));
+            cmd(std::format("summon villager {} {} {} 0 0 minecraft:spawn_cleric", p.x, v.podY, p.z));
             if (last) done();
         });
     }
 }
 
 // New in the mod: read from the game whether the centre bed got claimed in those 10 seconds.
-void Sites::reportCenterBed() {
-    auto cb = mW.centerBed({TX, data::kBedY, TZ});
+void Sites::reportCenterBed(Layout const& v) {
+    auto cb = mW.centerBed({v.cx, v.bedY, v.cz});
     if (!cb.claimed) {
         return say("中心床没认上，放完先看 /vv info 的中心");
     }
     if (!cb.villageCenter) return say("中心床认上了");
     auto const& c = *cb.villageCenter;
-    if (c.x == TX && c.z == TZ) return say(std::format("中心床认上了，中心在床头 ({}, {}, {})", c.x, c.y, c.z));
-    say(std::format("中心床认上了，但中心在 ({}, {}, {})，不在床头 ({}, {})", c.x, c.y, c.z, TX, TZ));
+    if (c.x == v.cx && c.z == v.cz) return say(std::format("中心床认上了，中心在床头 ({}, {}, {})", c.x, c.y, c.z));
+    say(std::format("中心床认上了，但中心在 ({}, {}, {})，不在床头 ({}, {})", c.x, c.y, c.z, v.cx, v.cz));
+}
+
+// ---------- test village ----------
+
+int Sites::tVillagers() const { return villagersIn(testLayout()); }
+
+std::string Sites::tLabel() const {
+    char const* kill = mInstant ? "一刷出来就清掉" : mKill == "fire" ? "水推到营火上烧" : mKill == "soul" ? "水推到灵魂营火上烧" : "水推进岩浆";
+    return std::format("村民 {}｜平台 {}｜{}", tVillagers(), platName(2 * mPlat + 1, mWet), kill);
+}
+
+void Sites::removeVillagers(int n) { removeVillagersIn(testLayout(), n); }
+
+void Sites::tFill(int n, std::optional<Vec3> src) {
+    if (near(where(src), "t") && !mTFill.filling) mNotified = false;
+    fillVillagers(testLayout(), mTFill, n, src, {});
 }
 
 void Sites::tWork() {
@@ -698,12 +746,12 @@ void Sites::tReset() {
     mWet      = true;
     mKill     = "lava";
     mInstant  = false;
-    mFilling  = false;
+    mTFill.filling = false;
     mNotified = false;
     mSeen     = false;
     mBlocks   = false;
     mT8.reset();
-    ++mFillGen; // villagers still waiting to be placed are dropped
+    ++mTFill.gen; // villagers still waiting to be placed are dropped
     clearGolems();
 }
 
@@ -787,9 +835,10 @@ bool Sites::applyCfg(Cfg const& cfg) {
 
 void Sites::autoStart(char which, std::optional<Vec3> src) {
     if (mAuto) return say("正在自动跑，要重来先输 t_auto_stop");
+    if (mHAuto) return say("小村正在自动跑，先输 h_auto_stop");
     if (mBusy) return say("金块图还在放，放完再输");
     if (!atStand(where(src))) return say("人不在看台，先输 go_t");
-    if (mFilling) return say("还在放村民，放完再输");
+    if (mTFill.filling) return say("还在放村民，放完再输");
     std::vector<Cfg> list;
     if (which == 'a') {
         // 12-05: a soul campfire segment after each campfire one (30 and 10 villagers).
@@ -968,7 +1017,8 @@ void Sites::tMaps(std::optional<Vec3> src) {
 void Sites::go(std::string const& zone, std::optional<Vec3> src) {
     auto p = where(src);
     if (!p) return;
-    if (!near(p, "r1") && !near(p, "r2") && !near(p, "r3") && !near(p, "r4") && !near(p, "t") && !near(p, "t8") && !near(p, "r7")) {
+    if (!near(p, "r1") && !near(p, "r2") && !near(p, "r3") && !near(p, "r4") && !near(p, "t") && !near(p, "t8") && !near(p, "r7")
+        && !near(p, "h")) {
         auto state    = mW.load("ifd").value_or(nlohmann::json::object());
         if (!state.is_object()) state = nlohmann::json::object();
         state["back"] = {p->x, p->y, p->z};
@@ -983,6 +1033,8 @@ void Sites::go(std::string const& zone, std::optional<Vec3> src) {
     for (auto& ch : up) ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
     if (zone == "t_top") return say("到正上空了，往上别超过 y=312");
     if (zone == "t10") return say("到 T10 了，等 3 秒再输 t10_88"); // T10 has no build: each distance places its own outpost
+    if (zone == "h") return say("到小村看台了，等 3 秒再输 h_build");
+    if (zone == "h_top") return say("到小村正上空了");
     say(std::format("到{}了，等 3 秒再输 {}_build", zone == "t" ? "看台" : " " + up + " ", zone));
 }
 
@@ -1243,6 +1295,448 @@ void Sites::t10Report(char const* phase) {
         }
     }
     mW.append("tests", rec);
+}
+
+// ---------- small village: T12 platform height, T13 floor material (12-05) ----------
+// The test village cannot move its platform: its beds and villager pods sit right under it. The small village has the centre
+// bed alone in the middle and the other 19 beds and 10 pods 10+ blocks east (outside the 17x17), so a 17x17 platform can go on
+// any layer the golems spawn on. Every layer leaves the same 12 cells open around the centre bed (277 cells to spawn on).
+// T12 runs the seven layers one by one (feet 6, 4, 2 below the bed, level, 2, 4, 6 above), T13 one floor of six patches at
+// the user's height (platform 4 above the bed). Golems are taken away as they spawn; nothing is concluded here.
+
+namespace {
+
+constexpr int           H_FLOOR = 7;                 // hLay: the T13 floor (0..6 are the T12 layers)
+constexpr std::uint64_t H13_MAX = 240 * 60 * 20;     // T13 stops at four hours of game time even short of the sample line
+
+bool inSmall(Vec3 const& l) {
+    return in(l.x, data::kHX - 12, data::kHX + 22) && in(l.z, data::kHZ - 12, data::kHZ + 12) && in(l.y, data::kHBedY - 12, data::kHBedY + 12);
+}
+
+bool inHole(int x, int z) { return x >= data::kHHole.x1 && x <= data::kHHole.x2 && z >= data::kHHole.z1 && z <= data::kHHole.z2; }
+
+int holeCells() { return (data::kHHole.x2 - data::kHHole.x1 + 1) * (data::kHHole.z2 - data::kHHole.z1 + 1); }
+
+std::string hLabel(int what) {
+    if (what == H_FLOOR) return "T13｜地板";
+    int k = data::kHFeet[what];
+    if (k == 0) return "T12｜脚和床平齐";
+    return std::format("T12｜脚比床{} {} 格", k < 0 ? "低" : "高", std::abs(k));
+}
+
+int hWhat(std::string const& label) {
+    for (int i = 0; i <= H_FLOOR; ++i) {
+        if (hLabel(i) == label) return i;
+    }
+    return -1;
+}
+
+std::string spaced(std::string label) {
+    std::string const bar = "｜";
+    for (auto at = label.find(bar); at != std::string::npos; at = label.find(bar, at)) label.replace(at, bar.size(), " ");
+    return label;
+}
+
+std::vector<FloorPatch> hPatches() {
+    std::vector<FloorPatch> out;
+    for (auto const& p : data::kHPatches) out.push_back({p.kind, p.x1 - data::kHX, p.z1 - data::kHZ, p.x2 - data::kHX, p.z2 - data::kHZ});
+    return out;
+}
+
+int floorCells() {
+    int n = 0;
+    for (auto const& p : data::kHPatches) n += (p.x2 - p.x1 + 1) * (p.z2 - p.z1 + 1);
+    return n;
+}
+
+} // namespace
+
+bool Sites::atSmallStand(std::optional<Vec3> l) const {
+    return l && (dist(*l, data::kGo_h.at) <= 6 || dist(*l, data::kGo_h_top.at) <= 6);
+}
+
+void Sites::hReset() {
+    if (mHAuto) {
+        mHAuto.reset();
+        say("小村重搭或拆了，自动跑停了");
+    }
+    if (mHSeg) hStop(true);
+    mHFill.filling = false;
+    ++mHFill.gen; // villagers still waiting to be placed are dropped
+    mHSeen  = false;
+    mHLaid  = -1;
+    mHSegOn = -1;
+    hClearGolems();
+}
+
+void Sites::hLay(int what) {
+    runQuiet(what < 0 ? std::span<std::string_view const>(data::kHOff)
+             : what == H_FLOOR ? std::span<std::string_view const>(data::kHFloor)
+                               : data::kHLevel[what]);
+    mHLaid = what;
+}
+
+// Golems and cats on the small village go (cats can stand on a platform; the next layer starts clean).
+void Sites::hClearGolems() {
+    for (auto const& e : mW.entities(GOLEM, {data::kHX + 0.5, static_cast<double>(data::kHBedY), data::kHZ + 0.5}, 32)) {
+        if (inSmall(e.pos)) mW.remove(e.id);
+    }
+    runQuiet(data::kHCatsOff);
+}
+
+// What the game says about the small village: centre, beds, claims, villagers. Said 10 seconds after the villagers are in,
+// and again on h_read.
+void Sites::hRead() {
+    BlockPos       head{data::kHX, data::kHBedY, data::kHZ};
+    nlohmann::json rec = {
+        {"kind", "h_read"   },
+        {"day",  mW.today() },
+        {"at",   mW.clock() },
+    };
+    auto vs = mW.villages();
+    auto it = std::find_if(vs.begin(), vs.end(), [&](auto const& v) { return holds(v.bounds, head); });
+    if (it == vs.end()) {
+        say("读不到小村的村庄");
+        rec["found"] = false;
+        return mW.append("tests", rec);
+    }
+    auto c        = boxCenterBlock(it->bounds);
+    int  beds     = 0, claimed = 0, dwellers = 0;
+    bool centreOk = false;
+    for (auto const& p : it->pois) {
+        if (p.kind != 0) continue;
+        ++beds;
+        claimed += p.ownerId ? 1 : 0;
+        if (bedAt(p.pos, head) && p.ownerId) centreOk = true;
+    }
+    for (auto const& d : it->villagers) dwellers += d.role == 0 ? 1 : 0;
+    int want = static_cast<int>(std::size(data::kHBeds));
+    if (c.x == data::kHX && c.z == data::kHZ) {
+        say(std::format("小村中心在床头 ({}, {}, {})", c.x, c.y, c.z));
+    } else {
+        say(std::format("小村中心在 ({}, {}, {})，不在床头 ({}, {})", c.x, c.y, c.z, data::kHX, data::kHZ));
+    }
+    if (!centreOk) say("小村中心床没人认");
+    say(std::format("小村 {} 张床，认了 {} 张", beds, claimed));
+    say(std::format("小村村民 {} 个", dwellers));
+    if (beds < want) say(std::format("床还不到 {} 张，过一会儿输 h_read 再看", want));
+    rec["found"]       = true;
+    rec["bounds"]      = boxJson(it->bounds);
+    rec["center"]      = posJson(c);
+    rec["centerOnBed"] = c.x == data::kHX && c.z == data::kHZ;
+    rec["centerBed"]   = centreOk;
+    rec["beds"]        = beds;
+    rec["claimed"]     = claimed;
+    rec["villagers"]   = dwellers;
+    mW.append("tests", rec);
+}
+
+// Every golem here goes as it spawns. While a segment runs, it is counted by its feet: the block column (for T13's patches
+// and the gold maps) and the feet height (on the platform or not).
+void Sites::hSpawn(std::int64_t id, Vec3 const& l) {
+    mHSeen       = true;
+    bool counted = mHSeg && !(mHAuto && mHAuto->away);
+    if (counted) {
+        auto& s = *mHSeg;
+        ++s.spawned;
+        if (!s.firstT) s.firstT = now();
+        int bx = static_cast<int>(std::floor(l.x)), bz = static_cast<int>(std::floor(l.z));
+        int fy = static_cast<int>(std::floor(l.y + 0.01));
+        int dx = bx - data::kHX, dz = bz - data::kHZ;
+        ++s.rings[std::max(std::abs(dx), std::abs(dz))];
+        ++s.ys[fy];
+        switch (spotKind(l.x, l.z)) {
+        case 0:
+            ++s.frac.mid;
+            break;
+        case 1:
+            ++s.frac.corner;
+            break;
+        default:
+            ++s.frac.other;
+            break;
+        }
+        bool on = false;
+        if (mHSegOn == H_FLOOR) {
+            ++s.cols[{dx, dz}];
+            bool patch = std::any_of(std::begin(data::kHPatches), std::end(data::kHPatches), [&](auto const& p) {
+                return bx >= p.x1 && bx <= p.x2 && bz >= p.z1 && bz <= p.z2;
+            });
+            on = patch && (fy == data::kHFloorY || fy == data::kHFloorY + 1); // on a bottom slab the feet stay in the floor's block
+            if (!mHFloorTold && hFloorReport(nullptr).enough) {
+                mHFloorTold = true;
+                say("T13 样本够了");
+            }
+        } else if (mHSegOn >= 0) {
+            int py = data::kHPlatY[mHSegOn];
+            on     = fy == py + 1 && std::max(std::abs(dx), std::abs(dz)) <= 8 && !inHole(bx, bz);
+            if (on) {
+                if (s.cells.size() < 120u) s.cells.emplace_back(dx, dz);
+                markGold(bx, py, bz);
+            }
+        }
+        if (!on) ++s.outside;
+    }
+    mW.remove(id);
+}
+
+void Sites::hLoad() {
+    if (mHLoaded) return;
+    mHLoaded = true;
+    if (auto v = mW.load("hamlet"); v && v->is_array()) {
+        std::vector<Result> stored;
+        for (auto const& j : *v) stored.push_back(resultFromJson(j));
+        stored.insert(stored.end(), mHResults.begin(), mHResults.end());
+        mHResults = std::move(stored);
+    }
+}
+
+void Sites::hStop(bool silent) {
+    if (!mHSeg) {
+        if (!silent) say("小村没在计时");
+        return;
+    }
+    mHSeg->t1 = now();
+    hLoad();
+    auto r = summarize(*mHSeg, now(), mW.clock());
+    mHResults.push_back(r);
+    nlohmann::json arr = nlohmann::json::array();
+    for (auto const& x : mHResults) arr.push_back(toJson(x));
+    mW.save("hamlet", arr);
+    bool floor  = mHSegOn == H_FLOOR;
+    auto rec    = toJson(r);
+    rec["kind"] = floor ? "t13" : "t12";
+    rec["day"]  = mW.today();
+    rec["n"]    = mHSeg->n;
+    if (floor) {
+        rec["floorY"] = data::kHFloorY;
+        rec["area"]   = floorCells();
+    } else if (mHSegOn >= 0) {
+        rec["foot"]  = data::kHFeet[mHSegOn];
+        rec["platY"] = data::kHPlatY[mHSegOn];
+        rec["area"]  = 17 * 17 - holeCells();
+    }
+    mW.append("tests", rec);
+    mHSeg.reset();
+    mHSegOn = -1;
+    if (floor) {
+        // T13: every T13 segment so far added up, one row per stop (the last row has them all).
+        int  segs = 0;
+        auto st   = hFloorReport(&segs);
+        auto j    = toJson(st);
+        j["kind"]     = "t13_floor";
+        j["segments"] = segs;
+        j["day"]      = mW.today();
+        j["at"]       = mW.clock();
+        mW.append("tests", j);
+    }
+    if (!silent) say(hLineShort(r));
+}
+
+FloorStats Sites::hFloorReport(int* segments) const {
+    std::map<std::pair<int, int>, int> cols;
+    int                                n   = 0;
+    auto                               add = [&](std::map<std::pair<int, int>, int> const& c) {
+        for (auto const& [k, v] : c) cols[k] += v;
+        ++n;
+    };
+    for (auto const& r : mHResults) {
+        if (hWhat(r.label) == H_FLOOR) add(r.cols);
+    }
+    if (mHSeg && mHSegOn == H_FLOOR) add(mHSeg->cols);
+    if (segments) *segments = n;
+    auto patches = hPatches();
+    return floorStats(cols, patches, data::kHFloorNames, data::kHFloorRef);
+}
+
+void Sites::hAutoStart(char which, std::optional<Vec3> src) {
+    if (mHAuto) return say("小村正在自动跑，要重来先输 h_auto_stop");
+    if (mAuto) return say("测试村正在自动跑，先输 t_auto_stop");
+    if (mHBusy) return say("金块图还在放，放完再输");
+    if (!atSmallStand(where(src))) return say("人不在小村看台，先输 go_h");
+    if (mHFill.filling) return say("还在放村民，放完再输");
+    auto const& v    = smallLayout();
+    int         have = villagersIn(v);
+    if (have < static_cast<int>(v.pods.size())) return say(std::format("小村现在 {} 个村民，先输 h_v10", have));
+    hLoad();
+    if (which == 'b' && hFloorReport(nullptr).enough) return say("T13 样本已经够了，要重测先输 h_forget");
+    if (mHSeg) hStop(false);
+    loadLong();
+    cmd("weather clear");
+    cmd("gamerule doweathercycle false");
+    std::vector<int> list;
+    if (which == 'a') {
+        for (int i = 0; i < static_cast<int>(std::size(data::kHFeet)); ++i) list.push_back(i);
+    } else {
+        list.push_back(H_FLOOR);
+    }
+    mHAuto = HAuto{which, std::move(list), 0, mHSeen ? 1 : 0, now(), std::nullopt};
+    hLay(mHAuto->list[0]);
+    hClearGolems();
+    say(which == 'a' ? std::format("自动跑开始：T12，平台七个高度，一共 7 段，{}", autoSpan())
+                     : std::string("自动跑开始：T13，地板六种，一共 1 段，样本够了自己停"));
+    if (mHAuto->phase == 0) say("等刷出第一只再开始计第 1 段");
+    board(true);
+}
+
+void Sites::hAutoBegin() {
+    auto&   a    = *mHAuto;
+    int     what = a.list[a.i];
+    Segment s;
+    s.n     = ++mHSegN;
+    s.label = hLabel(what);
+    s.t0    = now();
+    s.cap   = 1;
+    s.real  = false;
+    s.size  = 17;
+    s.wet   = false;
+    mHSeg   = std::move(s);
+    mHSegOn = what;
+    a.phase = 2;
+    a.t     = now();
+    say(std::format("自动跑第 {}/{} 段开始：{}", a.i + 1, a.list.size(), spaced(mHSeg->label)));
+    board(true);
+}
+
+void Sites::hAutoTick() {
+    if (!mHAuto) return;
+    auto& a = *mHAuto;
+    auto  t = now();
+    if (!atSmallStand(mW.player())) {
+        if (!a.away) {
+            a.away = t;
+            say("人离开看台了，先暂停，回来接着跑");
+        }
+        return;
+    }
+    if (a.away) {
+        auto d = t - *a.away;
+        a.away.reset();
+        a.t += d;
+        if (mHSeg) mHSeg->paused += d;
+        say("回到看台了，接着跑");
+    }
+    if (a.phase == 0) {
+        if (mHSeen) {
+            hAutoBegin();
+        } else if (t - a.t > FIRST_WAIT) {
+            mHAuto.reset();
+            say("等了 25 分钟一只没刷，自动跑停了，先看村民上过班没有");
+        }
+        return;
+    }
+    if (a.phase == 1) {
+        if (t - a.t >= SETTLE) hAutoBegin();
+        return;
+    }
+    if (!mHSeg) return;
+    auto& s       = *mHSeg;
+    auto  elapsed = t - s.t0 - s.paused;
+    bool  end     = false;
+    if (a.which == 'a') {
+        end = s.spawned >= autoN() || elapsed >= autoMax();
+    } else if (hFloorReport(nullptr).enough) {
+        end = true;
+    } else if (elapsed >= H13_MAX) {
+        s.note = "到 4 小时了，样本还不够";
+        end    = true;
+    }
+    if (!end) return;
+    hStop(false);
+    ++a.i;
+    if (a.i >= a.list.size()) {
+        auto n = a.list.size();
+        mHAuto.reset();
+        say(std::format("自动跑完了，{} 段，输 h_show 看结果", n));
+        return board(true);
+    }
+    hLay(a.list[a.i]);
+    hClearGolems();
+    a.phase = 1;
+    a.t     = t;
+}
+
+void Sites::hAutoStop() {
+    if (!mHAuto) return say("没在自动跑");
+    if (mHSeg) {
+        mHSeg->note = (mHSeg->note.empty() ? "" : mHSeg->note + "；") + "中途停了";
+        hStop(false);
+    }
+    mHAuto.reset();
+    say("自动跑停了");
+    board(true);
+}
+
+void Sites::hShow() {
+    hLoad();
+    std::vector<std::string> rows;
+    for (auto const& r : mHResults) rows.push_back(hLineShort(r));
+    if (mHSeg) rows.push_back(hLineShort(summarize(*mHSeg, now(), mW.clock())) + "，还在计时");
+    loadLong();
+    if (rows.empty()) {
+        say("小村还没计过时");
+        return say("自动跑现在" + autoSpan());
+    }
+    say(std::format("小村结果一共 {} 段：", rows.size()));
+    say("自动跑现在" + autoSpan());
+    for (std::size_t i = 0; i < rows.size(); ++i) say(std::format("{}. {}", i + 1, rows[i]));
+    int  segs = 0;
+    auto st   = hFloorReport(&segs);
+    if (segs) {
+        for (auto const& line : floorLines(st, segs, data::kHFloorRef)) say(line);
+    }
+}
+
+// Gold maps of the small village: each layer (and the floor) laid again with gold where golems spawned, 8 seconds each.
+void Sites::hMaps(std::optional<Vec3> src) {
+    if (mHAuto) return say("自动跑着呢，跑完再放金块图");
+    if (mHBusy) return say("金块图还在放");
+    if (!near(where(src), "h")) return say("人不在小村旁边，先输 go_h_top");
+    hLoad();
+    std::vector<std::string>      order;
+    std::map<std::string, Result> last;
+    for (auto const& r : mHResults) {
+        int w = hWhat(r.label);
+        if (w < 0 || (w == H_FLOOR ? r.cols.empty() : r.cells.empty())) continue;
+        if (!last.contains(r.label)) order.push_back(r.label);
+        last[r.label] = r;
+    }
+    if (order.empty()) return say("还没有金块图，先跑 h_auto_a");
+    if (mHSeg) hStop(false);
+    mHBusy  = true;
+    int was = mHLaid;
+    hClearGolems();
+    say(std::format("金块图一共 {} 张，每张停 8 秒", order.size()));
+    for (std::size_t k = 0; k < order.size(); ++k) {
+        Result      r     = last[order[k]];
+        std::size_t total = order.size();
+        after(40 + k * 160, [this, r, k, total] {
+            int w = hWhat(r.label);
+            hLay(w);
+            std::set<std::pair<int, int>> uniq;
+            if (w == H_FLOOR) {
+                for (auto const& [c, n] : r.cols) {
+                    int  x = data::kHX + c.first, z = data::kHZ + c.second;
+                    bool patch = std::any_of(std::begin(data::kHPatches), std::end(data::kHPatches), [&](auto const& p) {
+                        return x >= p.x1 && x <= p.x2 && z >= p.z1 && z <= p.z2;
+                    });
+                    if (!patch || !uniq.insert(c).second) continue;
+                    mW.run(std::format("setblock {} {} {} gold_block", x, data::kHFloorY, z));
+                }
+            } else {
+                for (auto const& [dx, dz] : r.cells) {
+                    uniq.insert({dx, dz});
+                    markGold(data::kHX + dx, data::kHPlatY[w], data::kHZ + dz);
+                }
+            }
+            say(std::format("金块图 {}/{}：{}，刷出 {} 只，金块 {} 格", k + 1, total, spaced(r.label), r.spawned, uniq.size()));
+        });
+    }
+    after(40 + order.size() * 160, [this, was] {
+        hLay(was);
+        mHBusy = false;
+        say("金块图放完了");
+    });
 }
 
 // ---------- R7: trident killer (12-04) ----------
@@ -1534,6 +2028,8 @@ void Sites::onGolemSpawn(std::int64_t id, Vec3 const& l) {
             mTags[id] = {"T", t, counted ? std::optional<int>(mSeg->n) : std::nullopt};
             if (mT8 && mT8->waiting) t8Capture(id, l);
         }
+    } else if (inSmall(l)) {
+        hSpawn(id, l); // small village (12-05)
     }
 }
 
@@ -1680,11 +2176,12 @@ void Sites::second() {
         mC.nowPoppy = s.poppy;
     }
     autoTick();
+    hAutoTick();
     if (mSeg && mSeg->real && !(mAuto && mAuto->away)) {
         int alive = static_cast<int>(std::count_if(mTags.begin(), mTags.end(), [](auto const& kv) { return kv.second.where == "T"; }));
         if (alive >= std::max(1, mSeg->cap)) mSeg->full += 20;
     }
-    if ((mC.on && mC.origin && !mC.tEnd) || mSeg || mAuto) board(false);
+    if ((mC.on && mC.origin && !mC.tEnd) || mSeg || mAuto || mHSeg || mHAuto) board(false);
     if (!mR3Reported && now() - mR3T0 > 90 * 20) r3Report(true);
     t8Second();
     t10Second();
@@ -1720,6 +2217,8 @@ void Sites::command(std::string const& m, std::optional<Vec3> src) {
         return s;
     }();
     if (mAuto && autoBlock.contains(m)) return say("正在自动跑，先输 t_auto_stop");
+    static std::set<std::string> const smallBlock{"h_v10", "h_work", "h_maps", "h_forget"}; // 12-05
+    if (mHAuto && smallBlock.contains(m)) return say("小村正在自动跑，先输 h_auto_stop");
 
     // Site functions: only when the player stands by that site (its chunks are loaded).
     auto guarded = [&](char const* zone, auto&& body) {
@@ -1728,13 +2227,14 @@ void Sites::command(std::string const& m, std::optional<Vec3> src) {
     };
 
     if (m == "help") {
-        // 12-05: R4 and T8 were missing; t_long, t_soul and T10 are new. Seven lines.
+        // 12-05: R4 and T8 were missing; t_long, t_soul and T10 are new; the small village (T12, T13). Eight lines.
         say("计数：count_start / count_show / count_stop / count_rescan");
         say("对照：go_r1 r1_build r1_drop r1_check r1_clear / go_r2 r2_build r2_water r2_clear / go_r3 r3_build r3_drop r3_status r3_clear / go_r4 r4_build r4_clear / back");
         say("三叉戟：go_r7 r7_build r7_fire r7_wet r7_dry r7_drop r7_check r7_kick r7_clear");
         say("测试村：go_t go_t_top / t_build / t_v30 t_v20 t_v10 / t_work / t_auto_a t_auto_b t_auto_c t_auto_stop t_long / t_show t_maps t_forget");
         say("测试村手动：t_start t_stop / t_real t_instant / t_wet t_p19 t_p17 t_p15 t_p13 t_p11 t_p9 t_p7 t_p5 / t_blocks / t_lava t_fire t_soul / t_clear");
         say("测试村东边：go_t8 t8_build t8_start t8_stop t8_clear / go_t10 t10_88 t10_96 t10_100 t10_104 t10_read t10_clear");
+        say("小村：go_h go_h_top / h_build / h_v10 / h_work / h_auto_a h_auto_b h_auto_stop / h_show h_maps h_read h_forget / h_clear");
         say("天气：sun / weather_on");
     } else if (m == "sun") {
         mW.run("weather clear");
@@ -1961,6 +2461,44 @@ void Sites::command(std::string const& m, std::optional<Vec3> src) {
         autoStop();
     } else if (m == "t_maps") {
         tMaps(src);
+    } else if (m == "h_build") {
+        guarded("h", [&] {
+            runQuiet(data::kHBuild);
+            hReset();
+            say("小村搭好了，接着输 h_v10 放村民");
+        });
+    } else if (m == "h_clear") {
+        guarded("h", [&] {
+            hReset();
+            runQuiet(data::kHClear);
+            say("小村拆掉了");
+        });
+    } else if (m == "h_v10") {
+        auto const& v = smallLayout();
+        fillVillagers(v, mHFill, static_cast<int>(v.pods.size()), src, [this] {
+            after(200, [this, gen = mHFill.gen] { // 10 seconds after the last one: read the village once
+                if (gen == mHFill.gen) hRead();
+            });
+        });
+    } else if (m == "h_work") {
+        tWork();
+    } else if (m == "h_read") {
+        if (!near(where(src), "h")) return say("人不在小村旁边，先输 go_h");
+        hRead();
+    } else if (m == "h_auto_a" || m == "h_auto_b") {
+        hAutoStart(m.back(), src);
+    } else if (m == "h_auto_stop") {
+        hAutoStop();
+    } else if (m == "h_show") {
+        hShow();
+    } else if (m == "h_maps") {
+        hMaps(src);
+    } else if (m == "h_forget") {
+        mHResults.clear();
+        mHLoaded    = true;
+        mHFloorTold = false;
+        mW.save("hamlet", nlohmann::json::array());
+        say("小村存的结果清空了");
     } else if (m == "t_forget") {
         mResults.clear();
         mLoaded     = true;

@@ -3,7 +3,8 @@
 // main tower counter, the R1-R3 comparison sites, the test village with its auto runs and gold maps.
 // Added in the mod only: R4 (villager safety stand), T8 (how far a golem must go), R7 (trident killer, 12-04),
 // T9 (which blocks also stop the 8 cells around them, 12-04), T10 (how far away another village stays apart, 12-05),
-// the soul campfire for the test village and the long auto runs (12-05).
+// the soul campfire for the test village and the long auto runs (12-05), the small village for T12 (platform height) and
+// T13 (floor material, 12-05).
 // The game is reached only through World: the mod implements it with LeviLamina (sites/IfdGame.cpp),
 // the core tests with a small fake world. Building and changing the sites only runs vanilla commands.
 // This folder is specific to one video and can be dropped as a whole.
@@ -138,13 +139,26 @@ private:
     void r3Status();
     void trackSummoned(Vec3 const& at, std::string const& where);
 
+    // A village the sites lay out (the test village, the small village of 12-05): villager pods, beds with the centre bed
+    // first. Putting villagers in, taking them out and reading the centre bed work the same for both.
+    struct Layout; // defined in IfdLogic.cpp
+    struct Fill {
+        bool filling = false;
+        int  gen     = 0; // bumped to drop villagers still waiting to be placed
+    };
+    static Layout const& testLayout();
+    static Layout const& smallLayout();
+    bool podHas(Layout const& v, int i) const;
+    int  villagersIn(Layout const& v) const;
+    void removeVillagersIn(Layout const& v, int n);
+    void fillVillagers(Layout const& v, Fill& f, int n, std::optional<Vec3> src, std::function<void()> then);
+    void reportCenterBed(Layout const& v);
+
     // test village
-    bool        podHas(int i) const;
     int         tVillagers() const;
     std::string tLabel() const;
     void        removeVillagers(int n);
     void        tFill(int n, std::optional<Vec3> src);
-    void        reportCenterBed();
     void        tWork();
     Segment     newSeg(std::string label);
     void        loadResults();
@@ -204,6 +218,24 @@ private:
     int  r7Tridents() const;
     ContainerSum r7Boxes(bool* trident) const;
 
+    // small village (12-05): T12 which layer the platform goes on, T13 what the floor is made of. Golems are always taken
+    // away as they spawn. The auto runs follow t_long like the test village's; results are kept apart (hamlet.json).
+    bool       atSmallStand(std::optional<Vec3> l) const;
+    void       hReset();
+    void       hLay(int what); // -1 nothing, 0..6 the T12 platform at kHFeet[what], 7 the T13 floor
+    void       hClearGolems();
+    void       hRead();
+    void       hSpawn(std::int64_t id, Vec3 const& l);
+    void       hLoad();
+    void       hStop(bool silent);
+    void       hAutoStart(char which, std::optional<Vec3> src);
+    void       hAutoBegin();
+    void       hAutoTick();
+    void       hAutoStop();
+    void       hShow();
+    void       hMaps(std::optional<Vec3> src);
+    FloorStats hFloorReport(int* segments) const; // every T13 segment so far plus the running one
+
     // T8: how far a golem must go before it stops taking a golem place (12-03)
     void t8Start(std::optional<Vec3> src);
     void t8Capture(std::int64_t id, Vec3 const& at);
@@ -239,17 +271,37 @@ private:
     int                    mSegN = 0;
     std::vector<Result>    mResults;
     bool                   mLoaded   = false;
-    bool                   mFilling  = false;
+    Fill                   mTFill;
     bool                   mNotified = false;
     bool                   mSeen     = false;
     bool                   mBusy     = false;
-    int                    mFillGen  = 0;
     bool                   mBlocks   = false; // T9 blocks on the platform
     bool                   mBlocksTold = false; // "sample is enough" said once
 
     std::optional<Auto> mAuto;
     bool                mLong       = false;
     bool                mLongLoaded = false;
+
+    // small village (12-05)
+    struct HAuto {
+        char                         which = 'a'; // a: T12 seven heights; b: T13 floor
+        std::vector<int>             list;        // what to lay for each segment (see hLay)
+        std::size_t                  i     = 0;
+        int                          phase = 0; // 0 first, 1 settle, 2 run
+        std::uint64_t                t     = 0;
+        std::optional<std::uint64_t> away;
+    };
+    Fill                   mHFill;
+    int                    mHLaid  = -1;    // what hLay put down last
+    int                    mHSegOn = -1;    // what the running segment is measuring
+    bool                   mHSeen  = false; // a golem spawned here since the small village was built
+    std::optional<Segment> mHSeg;
+    int                    mHSegN = 0;
+    std::vector<Result>    mHResults;
+    bool                   mHLoaded    = false;
+    bool                   mHBusy      = false; // gold maps playing
+    bool                   mHFloorTold = false; // "T13 sample is enough" said once
+    std::optional<HAuto>   mHAuto;
 
     struct T10 {
         int                            dist     = 0; // 0: none placed yet (a clear without a placement)

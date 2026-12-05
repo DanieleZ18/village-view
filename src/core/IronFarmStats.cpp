@@ -105,6 +105,7 @@ Result summarize(Segment const& s, std::uint64_t now, std::string at) {
     r.at     = std::move(at);
     r.blocks = s.blocks;
     r.cols   = s.cols;
+    r.ys     = s.ys;
     return r;
 }
 
@@ -244,11 +245,16 @@ nlohmann::json toJson(Result const& r) {
         {"wet",     r.wet                                                                    },
         {"at",      r.at                                                                     },
     };
-    if (r.blocks) { // T9 only: older rows stay as they were
+    if (r.blocks) j["blocks"] = true; // T9 only: older rows stay as they were
+    if (r.blocks || !r.cols.empty()) { // T9, T13 (12-05)
         nlohmann::json cols = nlohmann::json::array();
         for (auto const& [c, n] : r.cols) cols.push_back({c.first, c.second, n});
-        j["blocks"] = true;
-        j["cols"]   = cols;
+        j["cols"] = cols;
+    }
+    if (!r.ys.empty()) { // small village (12-05)
+        nlohmann::json ys = nlohmann::json::object();
+        for (auto const& [y, n] : r.ys) ys[std::to_string(y)] = n;
+        j["ys"] = ys;
     }
     return j;
 }
@@ -288,6 +294,11 @@ Result resultFromJson(nlohmann::json const& j) {
     if (j.contains("cols") && j["cols"].is_array()) {
         for (auto const& c : j["cols"]) {
             if (c.is_array() && c.size() == 3) r.cols[{c[0].get<int>(), c[1].get<int>()}] += c[2].get<int>();
+        }
+    }
+    if (j.contains("ys") && j["ys"].is_object()) {
+        for (auto const& [k, v] : j["ys"].items()) {
+            if (v.is_number_integer()) r.ys[std::stoi(k)] = v.get<int>();
         }
     }
     return r;
@@ -389,6 +400,111 @@ nlohmann::json toJson(BlockStats const& s) {
         {"openCells",  s.openCells           },
         {"openGolems", s.openGolems          },
         {"perCell",    round1(s.perCell)     },
+        {"enough",     s.enough              },
+        {"more",       s.more                },
+        {"rows",       rows                  },
+    };
+}
+
+std::string hLineShort(Result const& r) {
+    std::string head = r.label;
+    std::string const bar = "｜";
+    for (auto at = head.find(bar); at != std::string::npos; at = head.find(bar, at)) head.replace(at, bar.size(), " ");
+    std::string line = std::format("{}：{} {} 只", head, fmtDur(static_cast<double>(r.sec)), r.spawned);
+    if (r.spawned) line += std::format("，每小时 {}", jsRound(static_cast<double>(r.spawned) * 3600 / static_cast<double>(std::max(1LL, r.sec))));
+    if (r.outside) {
+        line += std::format("，不在平台上 {} 只", r.outside);
+    } else if (r.spawned) {
+        line += "，都在平台上";
+    }
+    if (r.paused) line += "，暂停了 " + fmtDur(static_cast<double>(r.paused));
+    if (!r.note.empty()) line += "，" + r.note;
+    return line;
+}
+
+FloorStats floorStats(
+    std::map<std::pair<int, int>, int> const& cols,
+    std::span<FloorPatch const>               patches,
+    std::span<std::string_view const>         names,
+    int                                       ref
+) {
+    FloorStats st;
+    st.rows.resize(names.size());
+    for (std::size_t k = 0; k < names.size(); ++k) st.rows[k].name = std::string(names[k]);
+    auto valid = [&](int kind) { return kind >= 0 && kind < static_cast<int>(st.rows.size()); };
+    for (auto const& p : patches) {
+        if (valid(p.kind)) st.rows[p.kind].cells += (p.x2 - p.x1 + 1) * (p.z2 - p.z1 + 1);
+    }
+    for (auto const& [c, n] : cols) {
+        auto it = std::find_if(patches.begin(), patches.end(), [&](FloorPatch const& p) {
+            return c.first >= p.x1 && c.first <= p.x2 && c.second >= p.z1 && c.second <= p.z2;
+        });
+        if (it == patches.end() || !valid(it->kind)) {
+            st.outside += n;
+            continue;
+        }
+        st.rows[it->kind].golems += n;
+        st.total                 += n;
+    }
+    if (!valid(ref) || !st.rows[ref].cells) return st;
+    auto const& r  = st.rows[ref];
+    st.refPerCell  = static_cast<double>(r.golems) / r.cells;
+    int minCells   = 0;
+    for (auto& row : st.rows) {
+        row.perCell  = row.cells ? round1(static_cast<double>(row.golems) / row.cells) : 0;
+        row.expected = round1(st.refPerCell * row.cells);
+        if (row.cells && (!minCells || row.cells < minCells)) minCells = row.cells;
+    }
+    // Enough when refPerCell * minCells >= kFloorEnough, i.e. the reference's golems >= kFloorEnough * its cells / minCells.
+    int need  = static_cast<int>(std::ceil(kFloorEnough * r.cells / minCells - 1e-9));
+    st.enough = r.golems >= need;
+    if (!st.enough) {
+        int    all   = st.total + st.outside;
+        double ratio = r.golems ? static_cast<double>(all) / r.golems : 0;
+        if (!r.golems) {
+            int cells = 0;
+            for (auto const& row : st.rows) cells += row.cells;
+            ratio = static_cast<double>(cells) / r.cells; // nothing yet: as if every floor were like the reference
+        }
+        st.more = static_cast<int>(std::ceil((need - r.golems) * ratio - 1e-9));
+    }
+    return st;
+}
+
+std::vector<std::string> floorLines(FloorStats const& s, int segments, int ref) {
+    std::vector<std::string> out;
+    out.push_back(
+        segments > 1 ? std::format("T13 地板：{} 段一共 {} 只，每种和石砖那块比", segments, s.total)
+                     : std::format("T13 地板：一共 {} 只，每种和石砖那块比", s.total)
+    );
+    for (std::size_t k = 0; k < s.rows.size(); ++k) {
+        auto const& r = s.rows[k];
+        if (static_cast<int>(k) == ref) {
+            out.push_back(std::format("{}：{} 格刷了 {} 只，每格 {} 只", r.name, r.cells, r.golems, r.perCell));
+        } else {
+            out.push_back(std::format("{}：{} 格刷了 {} 只，每格 {} 只，照石砖该有 {} 只", r.name, r.cells, r.golems, r.perCell, r.expected));
+        }
+    }
+    if (s.outside) out.push_back(std::format("不在地板上的 {} 只", s.outside));
+    out.push_back(s.enough ? std::string("样本够了") : std::format("样本还不够，大约还要刷 {} 只", s.more));
+    return out;
+}
+
+nlohmann::json toJson(FloorStats const& s) {
+    nlohmann::json rows = nlohmann::json::array();
+    for (auto const& r : s.rows) {
+        rows.push_back({
+            {"name",     r.name    },
+            {"cells",    r.cells   },
+            {"golems",   r.golems  },
+            {"perCell",  r.perCell },
+            {"expected", r.expected},
+        });
+    }
+    return {
+        {"total",      s.total               },
+        {"outside",    s.outside             },
+        {"refPerCell", round1(s.refPerCell * 10) / 10},
         {"enough",     s.enough              },
         {"more",       s.more                },
         {"rows",       rows                  },
