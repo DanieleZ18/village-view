@@ -6,6 +6,7 @@
 
 ### 新增
 
+- 12-06：测试村、小村里的怪每秒清掉（`Sites::clearMonsters`）。范围是测试村连 T8 跑道、T10 前哨那块（`kZone_t8`）和小村（`kZone_h`），R 场地不管（R4 要召僵尸、R5 要变女巫）。认怪用实体的 `type_family` 里有没有 `monster`（`Actor::hasFamily`，和 `/kill @e[family=monster]` 同一个判法；铁傀儡、村民、猫不在这个家族），用 `remove` 拿走、不掉东西。默认开，`/ifd mobs` 开关，存在 `ifd.json`；清了的记 `tests.jsonl`（`kind: mob_clear`，哪块、几只、什么怪、游戏时刻、正在跑的段）。没进游戏试过。
 - 第二次试机以后（12-05，场地数据由工作台 `mkpack.py` 重出 `IfdData.h`）：
   - 指令按输入的字过滤：`/ifd` 从九十几个 `text` 重载改成一个运行时枚举参数（`IfdName`，`CommandRegistrar::tryRegisterRuntimeEnum` + `CommandHandle::runtimeOverload().required(..., ParamKind::Enum, ...)`），客户端只列出以已输的字开头的名字；`/vv` 不带数字的十六个词一个枚举（`VvName`），`sim`、`speed`、`skip` 一个枚举（`VvSetting`）后面跟 `number`、可选的 `times`（只有 `skip` 要第二个数）。名字、行为、权限都不变（`/ifd` 要管理员，`/vv speed`、`skip` 照旧在里面查管理员）。没进游戏试过。
   - `r5_rod`：R5 避雷针一档一档做（原来让人自己 `setblock`，试机找不到）。每输一次：清掉闪电格里的村民、女巫，召唤一个新村民；1 秒后在下一档放避雷针（从远到近：离闪电格北边玻璃隔 6、4、2 格、贴着，z=232、234、236、238），在避雷针顶上召唤闪电；3 秒后读格子里是村民还是女巫，聊天栏说一句，记 `tests.jsonl`（`kind: r5`），再拆掉这根、清掉旁边的火。四档做完说一句，再输从头开始；`r4_build`、`r4_clear` 也让它从头开始。全是原版指令。

@@ -30,6 +30,7 @@ namespace vv::ifd {
 struct EntityRef {
     std::int64_t id = 0;
     Vec3         pos;
+    std::string  type; // filled by monsters() only (12-06)
 };
 
 struct CenterBed {
@@ -75,6 +76,8 @@ public:
     [[nodiscard]] virtual std::vector<EntityRef>
                  entities(std::string_view type, Vec3 const& center, double radius) const = 0;
     virtual void remove(std::int64_t id)                                       = 0; // gone without dying or dropping
+    // Every entity of the "monster" family (as /kill @e[family=monster] picks them) whose feet are in the box (12-06).
+    [[nodiscard]] virtual std::vector<EntityRef> monsters(BlockBox const& box) const = 0;
     [[nodiscard]] virtual CenterBed centerBed(BlockPos const& head) const      = 0;
     [[nodiscard]] virtual std::optional<VillageGolems> villageAround(BlockPos const& p) const = 0; // village whose box holds p
     // Every village in the player's dimension: box, claimed and unclaimed POIs with their owners, dwellers (T10, 12-05).
@@ -280,6 +283,13 @@ private:
     void t8Move();
     void t8Second();
 
+    // 12-06: monsters spawning on the test village's and the small village's platforms are taken away once a second
+    // (no drops), so they neither stand where golems would spawn nor pile up. On by default; /ifd mobs turns it off and on,
+    // kept in ifd.json. The R sites are left alone (R4 summons a zombie, R5 makes a witch).
+    void loadMobs();
+    void toggleMobs();
+    void clearMonsters();
+
     void second(); // once a second
 
     World& mW;
@@ -331,6 +341,9 @@ private:
     std::optional<Auto> mAuto;
     bool                mLong       = false;
     bool                mLongLoaded = false;
+    bool                mMobs       = true;  // 12-06: clear monsters in the test village and the small village
+    bool                mMobsLoaded = false;
+    int                 mMobsGone   = 0;     // taken away since the world was opened
 
     // small village (12-05)
     struct HAuto {

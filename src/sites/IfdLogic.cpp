@@ -191,7 +191,7 @@ std::vector<std::string> const& Sites::names() {
             "t_maps",    "t_forget",  "go_r4",      "r4_build",    "r4_clear",   "go_t8",      "t8_build",
             "t8_start",  "t8_stop",   "t8_clear",   "go_r7",       "r7_build",   "r7_fire",    "r7_wet",
             "r7_dry",    "r7_drop",   "r7_check",   "r7_kick",     "r7_clear",   "t_blocks",   "r5_rod",
-            "t_soul",    "t_long",    "go_t10",     "t10_read",    "t10_clear",
+            "t_soul",    "t_long",    "go_t10",     "t10_read",    "t10_clear",  "mobs",
             // small village (12-05)
             "go_h",      "go_h_top",  "h_build",    "h_v10",       "h_work",     "h_read",     "h_auto_a",
             "h_auto_b",  "h_auto_stop", "h_show",   "h_maps",      "h_forget",   "h_clear",
@@ -1308,6 +1308,67 @@ int Sites::autoN() const { return mLong ? AUTO_N_LONG : AUTO_N; }
 std::uint64_t Sites::autoMax() const { return mLong ? AUTO_MAX_LONG : AUTO_MAX; }
 
 std::string Sites::autoSpan() const { return std::format("每段 {} 只或 {} 分钟", autoN(), autoMax() / (60 * 20)); }
+
+// ---------- monsters on the test platforms (12-06) ----------
+
+void Sites::loadMobs() {
+    if (mMobsLoaded) return;
+    mMobsLoaded = true;
+    auto state  = mW.load("ifd");
+    if (state && state->is_object() && state->contains("mobs") && (*state)["mobs"].is_boolean()) mMobs = (*state)["mobs"].get<bool>();
+}
+
+void Sites::toggleMobs() {
+    loadMobs();
+    mMobs      = !mMobs;
+    auto state = mW.load("ifd").value_or(nlohmann::json::object());
+    if (!state.is_object()) state = nlohmann::json::object();
+    state["mobs"] = mMobs;
+    mW.save("ifd", state);
+    say(mMobs ? std::format("测试村、小村里的怪每秒清掉（打开以来清了 {} 只）", mMobsGone) : "不清怪了，测试村、小村里的怪留着");
+}
+
+void Sites::clearMonsters() {
+    loadMobs();
+    if (!mMobs) return;
+    // The test village with T8's runway and T10's outposts east of it, and the small village; never the R sites.
+    struct Where {
+        char const*       name;
+        data::Zone const& z;
+    };
+    static Where const sites[] = {
+        {"T", data::kZone_t8},
+        {"H", data::kZone_h },
+    };
+    for (auto const& [name, z] : sites) {
+        BlockBox box{
+            {z.x,        z.y,        z.z       },
+            {z.x + z.dx, z.y + z.dy, z.z + z.dz}
+        };
+        auto found = mW.monsters(box);
+        if (found.empty()) continue;
+        std::map<std::string, int> types;
+        for (auto const& e : found) {
+            mW.remove(e.id);
+            auto t = e.type.starts_with("minecraft:") ? e.type.substr(10) : e.type;
+            ++types[t.empty() ? std::string("?") : t];
+        }
+        mMobsGone += static_cast<int>(found.size());
+        nlohmann::json rec = {
+            {"kind",  "mob_clear"                      },
+            {"where", name                             },
+            {"n",     static_cast<int>(found.size())   },
+            {"types", types                            },
+            {"tod",   mW.timeOfDay()                   },
+            {"tick",  now()                            },
+            {"day",   mW.today()                       },
+            {"at",    mW.clock()                       }
+        };
+        if (std::string_view(name) == "T" && mSeg) rec["seg"] = mSeg->label;
+        if (std::string_view(name) == "H" && mHSeg) rec["seg"] = mHSeg->label;
+        mW.append("tests", rec);
+    }
+}
 
 // ---------- T10: how far away another village stays apart (12-05) ----------
 // An outpost east of the test village: a villager in a glass cell, a bed on the beds' layer, a brewing stand; the bed 88, 96,
@@ -2579,6 +2640,7 @@ void Sites::onItemSpawn(Drop const& d) {
 }
 
 void Sites::second() {
+    clearMonsters();
     if (mC.on && mC.origin && !mC.tEnd && now() % 100 < 20) {
         auto s     = readBoxes();
         mC.nowIron  = s.iron;
@@ -2653,7 +2715,7 @@ void Sites::command(std::string const& m, std::optional<Vec3> src) {
         say("测试村手动：t_start t_stop / t_real t_instant / t_wet t_p19 t_p17 t_p15 t_p13 t_p11 t_p9 t_p7 t_p5 / t_blocks / t_lava t_fire t_soul / t_clear");
         say("测试村东边：go_t8 t8_build t8_start t8_stop t8_clear / go_t10 t10_88 t10_96 t10_100 t10_104 t10_read t10_clear");
         say("小村：go_h go_h_top / h_build / h_v10 / h_work / h_auto_a h_auto_b h_auto_stop / h_show h_maps h_read h_forget / h_clear");
-        say("天气：sun / weather_on");
+        say("天气：sun / weather_on　清怪：mobs（测试村、小村里的怪每秒清掉，默认开，再输一次关）");
     } else if (m == "sun") {
         mW.run("weather clear");
         mW.run("gamerule doweathercycle false");
@@ -2661,6 +2723,8 @@ void Sites::command(std::string const& m, std::optional<Vec3> src) {
     } else if (m == "weather_on") {
         mW.run("gamerule doweathercycle true");
         say("天气变化恢复了");
+    } else if (m == "mobs") {
+        toggleMobs();
     } else if (m == "count_start") {
         countStart(src);
     } else if (m == "count_show") {

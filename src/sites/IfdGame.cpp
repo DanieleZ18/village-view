@@ -23,6 +23,7 @@
 #include "ll/api/service/Bedrock.h"
 
 #include "mc/deps/core/math/Vec3.h"
+#include "mc/deps/core/string/HashedString.h"
 #include "mc/deps/ecs/gamerefs_entity/EntityContext.h"
 #include "mc/entity/components_json_legacy/ContainerComponent.h"
 #include "mc/world/inventory/FillingContainer.h"
@@ -280,6 +281,25 @@ public:
 
     void remove(std::int64_t id) override {
         if (auto* a = mLevel.fetchEntity(::ActorUniqueID{id}, false)) a->remove();
+    }
+
+    // 12-06: the "monster" family from the entity's type_family, the same test as /kill @e[family=monster].
+    [[nodiscard]] std::vector<EntityRef> monsters(BlockBox const& b) const override {
+        static ::HashedString const monster("monster");
+        std::vector<EntityRef>      out;
+        auto*                       r = region();
+        if (!r) return out;
+        ::AABB box{::Vec3{static_cast<float>(b.min.x), static_cast<float>(b.min.y), static_cast<float>(b.min.z)},
+                   ::Vec3{static_cast<float>(b.max.x + 1), static_cast<float>(b.max.y + 1), static_cast<float>(b.max.z + 1)}};
+        for (auto* a : r->getEntities(box, 0.0f)) {
+            if (!a || !a->isAlive() || a->isPlayer() || !a->hasFamily(monster)) continue;
+            auto feet = toVec(a->getFeetPos());
+            if (feet.x < b.min.x || feet.x >= b.max.x + 1 || feet.y < b.min.y || feet.y >= b.max.y + 1 || feet.z < b.min.z
+                || feet.z >= b.max.z + 1)
+                continue;
+            out.push_back({a->getOrCreateUniqueID().rawID, feet, a->getTypeName()});
+        }
+        return out;
     }
 
     // The village that holds the bed at head (or its foot) as a villager's bed: the bed is claimed; centre of its box.

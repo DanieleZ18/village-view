@@ -190,6 +190,19 @@ public:
         ents.erase(id);
         listed.erase(id);
     }
+    // 12-06: the fake's monster family is a short list of overworld hostiles.
+    [[nodiscard]] std::vector<vv::ifd::EntityRef> monsters(BlockPos const& lo, BlockPos const& hi) const {
+        static std::set<std::string> const fam{"minecraft:zombie", "minecraft:skeleton", "minecraft:creeper", "minecraft:spider",
+                                               "minecraft:witch",  "minecraft:enderman", "minecraft:husk"};
+        std::vector<vv::ifd::EntityRef> out;
+        for (auto const& [id, e] : ents) {
+            if (!fam.contains(e.type)) continue;
+            if (e.pos.x < lo.x || e.pos.x >= hi.x + 1 || e.pos.y < lo.y || e.pos.y >= hi.y + 1 || e.pos.z < lo.z || e.pos.z >= hi.z + 1) continue;
+            out.push_back({id, e.pos, e.type});
+        }
+        return out;
+    }
+    [[nodiscard]] std::vector<vv::ifd::EntityRef> monsters(vv::BlockBox const& b) const override { return monsters(b.min, b.max); }
     [[nodiscard]] std::optional<vv::ifd::VillageGolems> villageAround(BlockPos const& p) const override {
         auto const& b = villageBox;
         if (count(VILLAGER) == 0 || p.x < b.min.x || p.x > b.max.x || p.y < b.min.y || p.y > b.max.y || p.z < b.min.z || p.z > b.max.z)
@@ -659,7 +672,7 @@ TEST_CASE("ifd sites: go remembers where you came from; unknown names are report
     s.command("t_nope", w.pl);
     CHECK(w.seen("不认识的指令：t_nope"));
     CHECK(std::find(Sites::names().begin(), Sites::names().end(), "t_p5") != Sites::names().end());
-    CHECK_EQ(Sites::names().size(), 93u); // 12-05: 13 small village names; 12-05 second trial: r5_rod
+    CHECK_EQ(Sites::names().size(), 94u); // 12-05: 13 small village names; 12-05 second trial: r5_rod; 12-06: mobs
 }
 
 TEST_CASE("ifd sites: R4 builds the villager safety stand; building again replaces the test villagers") {
@@ -2199,4 +2212,57 @@ TEST_CASE("ifd sites: the small village and the test village do not auto run tog
     cmd("h_auto_stop");
     CHECK(w.seen("没在自动跑", k0));
     CHECK(w.unknown.empty());
+}
+
+// ---------- 12-06: monsters on the test platforms ----------
+
+TEST_CASE("ifd sites: monsters in the test village and the small village go every second, the R sites keep theirs; mobs toggles") {
+    FakeWorld w;
+    Sites     s(w);
+    w.sites  = &s;
+    auto put = [&](char const* type, Vec3 p) {
+        auto id   = w.nextId++;
+        w.ents[id] = {type, p};
+        return id;
+    };
+    auto zT  = put("minecraft:zombie", {TX + 3.5, P + 1.0, TZ + 2.5});            // on the test platform
+    auto zT8 = put("minecraft:creeper", {TX + 120.5, P + 1.0, TZ + 0.5});         // on T8's runway
+    auto zH  = put("minecraft:skeleton", {HX + 0.5, HY + 5.0, HZ + 3.5});         // on the small village's platform
+    auto zR4 = put("minecraft:zombie", {2998.5, 287.0, 242.5});                   // R4's own zombie
+    auto gol = put("minecraft:iron_golem", {TX + 5.5, P + 1.0, TZ + 5.5});
+    auto vil = put(VILLAGER, {TX + 6.5, P - 5.0, TZ + 6.5});
+    auto cat = put("minecraft:cat", {TX - 4.5, P + 1.0, TZ + 1.5});
+    w.advance(25);
+    CHECK(!w.ents.contains(zT));
+    CHECK(!w.ents.contains(zT8));
+    CHECK(!w.ents.contains(zH));
+    CHECK(w.ents.contains(zR4));
+    CHECK(w.ents.contains(gol));
+    CHECK(w.ents.contains(vil));
+    CHECK(w.ents.contains(cat));
+    auto const& recs = w.streams["tests"];
+    int         n    = 0;
+    for (auto const& r : recs) {
+        if (r.value("kind", "") == "mob_clear") n += r.value("n", 0);
+    }
+    CHECK_EQ(n, 3);
+
+    auto k0 = w.log.size();
+    s.command("mobs", w.pl);
+    CHECK(w.seen("不清怪了", k0));
+    CHECK(w.store["ifd"].value("mobs", true) == false);
+    auto z2 = put("minecraft:zombie", {TX + 2.5, P + 1.0, TZ - 3.5});
+    w.advance(45);
+    CHECK(w.ents.contains(z2));
+
+    // Kept in ifd.json: a new Sites (the world opened again) still leaves them.
+    Sites s2(w);
+    w.sites = &s2;
+    w.advance(45);
+    CHECK(w.ents.contains(z2));
+    k0 = w.log.size();
+    s2.command("mobs", w.pl);
+    CHECK(w.seen("每秒清掉", k0));
+    w.advance(25);
+    CHECK(!w.ents.contains(z2));
 }
