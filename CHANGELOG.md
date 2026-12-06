@@ -6,6 +6,7 @@
 
 ### 新增
 
+- 12-06 晚：T8 改测法（用户补测时发现：模拟距离改成 12 以后整条跑道都在跑实体的范围里，铁傀儡挪到 128 格、往下 32 格都还占名额，用剑杀掉 65 秒后测试村就刷了下一只）。`t8_start` 一段段往外挪的那套去掉，换成三处各等 25 分钟（游戏时间），看测试村刷不刷下一只（只许 10～19 个村民，名额 1 个）：`t8_far` 抓下一只关进跑道东头的笼子（x 3156～3170，盒子外约 130 格，人在 `go_t8`，笼子在模拟距离里）；`t8_out` 同一只、把人送到测试村西边 (2940.5, 292, -159.5)（离盒子 27.5 格，笼子离人 14 个区块）；`t8_portal` 第一次搭门框、给打火石，人点着以后再输，把进了名单的那只送进门。刷出下一只报第几秒、那时名单上还有没有关着的那只；名单上没它了也当场说；人离开看台记一笔；每处记一行 `tests.jsonl`（`kind: t8`，`where`、`result: spawned / none / died`、`seconds`、`offSec`、`listedAtEnd`、`away`）。关着的那只在下一处接着用；`t8_clear` 连它一起清掉。跑道加笼子西墙，场地数据由工作台 `mkpack.py` 重出 `IfdData.h`（`kT8Steps` 去掉，加 `kT8Gate`、`kT8Hold`、`kT8GateTo`、`kT8GateIn`、`kT8CageX`、`kGo_t8_out`，`kZone_t8` 往西加到 2930）。假世界的刷铁傀儡名额改按村庄名单算（和游戏一样）。单测换掉 3 个、加 4 个（共 55 个），没进游戏试过。
 - 12-06：测试村、小村里的怪每秒清掉（`Sites::clearMonsters`）。范围是测试村连 T8 跑道、T10 前哨那块（`kZone_t8`）和小村（`kZone_h`），R 场地不管（R4 要召僵尸、R5 要变女巫）。认怪用实体的 `type_family` 里有没有 `monster`（`Actor::hasFamily`，和 `/kill @e[family=monster]` 同一个判法；铁傀儡、村民、猫不在这个家族），用 `remove` 拿走、不掉东西。默认开，`/ifd mobs` 开关，存在 `ifd.json`；清了的记 `tests.jsonl`（`kind: mob_clear`，哪块、几只、什么怪、游戏时刻、正在跑的段）。没进游戏试过。
 - 第二次试机以后（12-05，场地数据由工作台 `mkpack.py` 重出 `IfdData.h`）：
   - 指令按输入的字过滤：`/ifd` 从九十几个 `text` 重载改成一个运行时枚举参数（`IfdName`，`CommandRegistrar::tryRegisterRuntimeEnum` + `CommandHandle::runtimeOverload().required(..., ParamKind::Enum, ...)`），客户端只列出以已输的字开头的名字；`/vv` 不带数字的十六个词一个枚举（`VvName`），`sim`、`speed`、`skip` 一个枚举（`VvSetting`）后面跟 `number`、可选的 `times`（只有 `skip` 要第二个数）。名字、行为、权限都不变（`/ifd` 要管理员，`/vv speed`、`skip` 照旧在里面查管理员）。没进游戏试过。

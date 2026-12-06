@@ -277,10 +277,17 @@ private:
     void r5Rod(std::optional<Vec3> src);
     void r5Read(int step, int gen);
 
-    // T8: how far a golem must go before it stops taking a golem place (12-03)
-    void t8Start(std::optional<Vec3> src);
+    // T8: what makes a golem stop taking a golem place (12-03; 12-06 evening: the runway steps gave way to three holds).
+    // A golem the test village spawned is caged at the runway's far end or sent through a nether portal, and for 25 minutes
+    // of game time the village is watched for its next golem: with 10 villagers there is one place, so a new golem means the
+    // held one no longer takes it. where: 'f' caged, player on go_t8; 'o' caged, player on go_t8_out (the cage is out of
+    // simulation distance 12 from there); 'p' through the portal on the runway.
+    void t8Hold(char where, std::optional<Vec3> src);
     void t8Capture(std::int64_t id, Vec3 const& at);
-    void t8Move();
+    void t8Begin();                    // the held golem is listed: put it in place, the 25 minutes start
+    void t8Spawned(std::int64_t id);   // the village's next golem during a hold
+    void t8End(char const* result);    // a hold is over: one tests.jsonl line, what to do next
+    bool t8Tp(Vec3 const& to);         // the held golem to `to` (vanilla tp, nearest golem to where it was last seen)
     void t8Second();
 
     // 12-06: monsters spawning on the test village's and the small village's platforms are taken away once a second
@@ -378,17 +385,15 @@ private:
     std::optional<T10> mT10;
 
     struct T8 {
-        bool          waiting    = true;  // for the test village's next golem
-        bool          listedOnce = false; // seen on the village's golem list at least once
-        std::int64_t  id         = 0;
-        int           step    = 0;    // index into the distances
-        std::uint64_t movedAt = 0;
-        double        edge    = 0;    // east edge of the village box
-        Vec3          at;             // where the golem was last seen
-        // 12-05: the runway goes out to 128 and the last step waits; a golem out of the loaded chunks cannot be read.
-        bool          seen       = true;  // the golem was found in the last reading
-        bool          unseenTold = false; // "cannot be read" said for this step
-        std::uint64_t dwellAt    = 0;     // tick the wait at the far end began (0: not there yet)
+        std::int64_t                 id = 0;            // the held golem (0: none); kept between holds
+        Vec3                         at;                // where it was last seen or put
+        bool                         listed  = false;   // seen on the village's golem list since it was taken
+        std::uint64_t                takenAt = 0;
+        char                         where   = 0;       // a hold under way: 'f', 'o', 'p' (0: none)
+        bool                         waiting = false;   // the hold waits for the village's next golem
+        std::uint64_t                since   = 0;       // tick the 25 minutes began (0: not yet)
+        std::optional<std::uint64_t> offAt;             // the held golem first read off the list during this hold
+        bool                         away = false;      // the player left the stand during this hold
     };
     std::optional<T8> mT8;
 
@@ -398,7 +403,6 @@ private:
         int  gen  = 0;
     };
     R5 mR5;
-    void              t8Record(T8 const& s, bool left, int step, std::optional<double> boxDist, char const* result);
 
     struct R7 {
         int  gen   = 0;     // bumped on build and clear: timers from before are dropped

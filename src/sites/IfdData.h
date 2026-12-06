@@ -31,7 +31,7 @@ inline constexpr Zone kZone_r2 = {2960, 250, 40, 80, 90, 80};
 inline constexpr Zone kZone_r3 = {2960, 250, 120, 80, 90, 80};
 inline constexpr Zone kZone_t = {2960, 250, -200, 80, 90, 80};
 inline constexpr Zone kZone_r4 = {2960, 250, 200, 80, 90, 80};   // R4 村民安不安全（只有 mod 有）
-inline constexpr Zone kZone_t8 = {2960, 250, -200, 220, 90, 80};   // T8 铁傀儡送多远不占名额（只有 mod 有）
+inline constexpr Zone kZone_t8 = {2930, 250, -200, 250, 90, 80};   // T8 铁傀儡送多远不占名额（只有 mod 有）
 inline constexpr Zone kZone_r7 = {2960, 250, 280, 80, 90, 80};   // R7 三叉戟杀怪机（只有 mod 有，12-04）
 inline constexpr Zone kZone_t10 = {2960, 250, -200, 200, 90, 80};   // T10 别的村子隔多远不并（只有 mod 有，12-05）
 inline constexpr Go kGo_r1 = {{3030.5, 284, -38.5}, {3030.5, 284.5, 0.5}};
@@ -41,6 +41,7 @@ inline constexpr Go kGo_t = {{3000.5, 300, -184.5}, {3000.5, 286, -160.5}};
 inline constexpr Go kGo_t_top = {{3000.5, 306, -159.5}, {3000.5, 286, -159.4}};
 inline constexpr Go kGo_r4 = {{3012.5, 298, 216.5}, {3012.5, 287, 240.5}};
 inline constexpr Go kGo_t8 = {{3061.5, 292, -159.5}, {3120.5, 287, -159.5}};
+inline constexpr Go kGo_t8_out = {{2940.5, 292, -159.5}, {3000.5, 287, -159.5}};
 inline constexpr Go kGo_r7 = {{3001.0, 288, 311.5}, {3001.0, 283.5, 321.0}};
 inline constexpr Go kGo_t10 = {{3045.5, 292, -160.5}, {3096.5, 283, -159.5}};
 inline constexpr int kR1Z = 0;
@@ -860,18 +861,27 @@ inline constexpr std::string_view kR5Unrod3[] = {
 
 inline constexpr std::span<std::string_view const> kR5Unrod[] = {kR5Unrod0, kR5Unrod1, kR5Unrod2, kR5Unrod3};   // 和 kR5Gaps 同序
 inline constexpr std::string_view kT8Build[] = {
-    R"c(fill 3011 286 -163 3170 288 -157 air)c",
+    R"c(fill 3011 286 -163 3170 290 -157 air)c",
     R"c(fill 3011 286 -163 3170 286 -157 glass)c",
     R"c(fill 3011 287 -163 3170 288 -163 glass)c",
     R"c(fill 3011 287 -157 3170 288 -157 glass)c",
     R"c(fill 3171 287 -163 3171 288 -157 glass)c",
+    R"c(fill 3155 287 -162 3155 288 -158 glass)c",
 };
 
 inline constexpr std::string_view kT8Clear[] = {
-    R"c(fill 3011 286 -163 3171 288 -157 air)c",
+    R"c(fill 3011 286 -163 3171 290 -157 air)c",
 };
 
-inline constexpr int kT8Steps[] = {0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128};   // 12-05：盒子东边往外几格，一段一段挪
+inline constexpr std::string_view kT8Gate[] = {
+    R"c(fill 3080 286 -162 3080 290 -158 obsidian)c",
+    R"c(fill 3080 287 -161 3080 289 -159 air)c",
+};
+
+inline constexpr double kT8Hold[] = {3163.5, 287, -159.5};   // 12-06 晚：铁傀儡关在笼子里这一格
+inline constexpr double kT8GateTo[] = {3080.5, 287, -159.5};   // 送进下界门站的地方
+inline constexpr Pos kT8GateIn = {3080, 287, -160};   // 门里最下面正中那格：点着了是 portal
+inline constexpr int kT8CageX = 3155;   // 笼子西墙，笼子里 x 比它大
 inline constexpr int kT10Dists[] = {88, 96, 100, 104};   // 前哨床头离中心床几格（x 差）
 // 每档：床头、村民格（村民的脚）、酿造台，和 kT10Dists 同序
 inline constexpr Pos kT10Beds[] = {{3088, 282, -160}, {3096, 282, -160}, {3100, 282, -160}, {3104, 282, -160}};

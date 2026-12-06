@@ -50,7 +50,7 @@ bool inT(Vec3 const& l) { return in(l.x, TX - 18, TX + 19) && in(l.z, TZ - 15, T
 
 // Near a site (main.js NEAR): the player has to be here for the site's chunks to be loaded.
 bool near(std::optional<Vec3> const& l, std::string_view zone) {
-    if (zone == "t8" || zone == "t10") return l && in(l->x, 2960, 3181) && in(l->y, 250, 340) && in(l->z, -200, -120);
+    if (zone == "t8" || zone == "t10") return l && in(l->x, 2930, 3181) && in(l->y, 250, 340) && in(l->z, -200, -120); // 12-06: go_t8_out
     if (!l || !in(l->x, 2960, 3040) || !in(l->y, 250, 340)) return false;
     if (zone == "r1") return in(l->z, -40, 40);
     if (zone == "r2") return in(l->z, 40, 120);
@@ -89,13 +89,11 @@ data::Go const* goOf(std::string_view z) {
     return nullptr;
 }
 
-// T8: the golem moves out from the village box's east edge by data::kT8Steps blocks, one step every 40 seconds.
-// 12-05 trial: it stayed on the list all the way to 64. Now out to 128, then it stays at the far end this long: the
-// village's golem list may drop a golem only after some time away (not found in any source), so the last step waits
-// 10 minutes of game time (about a minute of real time at the 10x the test village reached).
-constexpr std::uint64_t T8_EVERY   = 40 * 20;
-constexpr std::uint64_t T8_DWELL   = 10 * 60 * 20;
-constexpr std::uint64_t T8_JOIN    = 10 * 20; // a golem not on the list this long after capture never joined it
+// T8 (12-06 evening): each hold watches the village this long (game time). Chinese Wiki「铁傀儡迷失」: a lost golem keeps
+// its place for a while; one column says 20 minutes (low trust). The runway steps of 12-05 never left simulation distance 12.
+constexpr std::uint64_t T8_HOLD = 25 * 60 * 20;
+constexpr std::uint64_t T8_JOIN = 10 * 20; // a golem not on the list this long after it was taken never joined it
+constexpr double        T8_AWAY = 8;       // the player more than this from the hold's stand: noted in the record
 
 // R7 (12-04): watch the four piston heads this long; warn when a golem lives this long.
 constexpr std::uint64_t R7_WATCH = 3 * 20;
@@ -189,7 +187,8 @@ std::vector<std::string> const& Sites::names() {
             "t_v10",     "t_work",    "t_start",    "t_stop",      "t_show",     "t_real",     "t_instant",
             "t_wet",     "t_lava",    "t_fire",     "t_auto_a",    "t_auto_b",   "t_auto_c",   "t_auto_stop",
             "t_maps",    "t_forget",  "go_r4",      "r4_build",    "r4_clear",   "go_t8",      "t8_build",
-            "t8_start",  "t8_stop",   "t8_clear",   "go_r7",       "r7_build",   "r7_fire",    "r7_wet",
+            "t8_far",    "t8_out",    "t8_portal",  "t8_stop",     "t8_clear",   "go_r7",      "r7_build",
+            "r7_fire",   "r7_wet",
             "r7_dry",    "r7_drop",   "r7_check",   "r7_kick",     "r7_clear",   "t_blocks",   "r5_rod",
             "t_soul",    "t_long",    "go_t10",     "t10_read",    "t10_clear",  "mobs",
             // small village (12-05)
@@ -2402,7 +2401,11 @@ void Sites::onGolemSpawn(std::int64_t id, Vec3 const& l) {
             mW.remove(id);
         } else {
             mTags[id] = {"T", t, counted ? std::optional<int>(mSeg->n) : std::nullopt};
-            if (mT8 && mT8->waiting) t8Capture(id, l);
+            if (mT8 && mT8->where && mT8->waiting) {
+                t8Capture(id, l);
+            } else if (mT8 && mT8->where && mT8->since) {
+                t8Spawned(id);
+            }
         }
     } else if (inSmall(l)) {
         hSpawn(id, l); // small village (12-05)
@@ -2458,35 +2461,72 @@ void Sites::r5Read(int step, int gen) {
     say("四档做完了");
 }
 
-// ---------- T8: how far a golem must go before it stops taking a golem place ----------
+// ---------- T8: what makes a golem stop taking a golem place ----------
+// 12-06 evening: with simulation distance 12 the whole runway stayed in the ticking range and the golem kept its place at 128
+// blocks and 32 below; killed, the village spawned the next one 65 seconds later. Now three holds of 25 minutes each.
 
-void Sites::t8Start(std::optional<Vec3> src) {
+namespace {
+char const* t8Name(char w) { return w == 'o' ? "出模拟距离" : w == 'p' ? "下界门" : "远处"; }
+char const* t8Key(char w) { return w == 'o' ? "out" : w == 'p' ? "portal" : "far"; }
+bool        listedIn(std::optional<VillageGolems> const& v, std::int64_t id) {
+    return v && std::find(v->golems.begin(), v->golems.end(), id) != v->golems.end();
+}
+} // namespace
+
+void Sites::t8Hold(char where, std::optional<Vec3> src) {
     if (!inZone(src, "t8")) return say("人不在场地旁边，先输 go_t8");
+    if (mT8 && mT8->where) return say(std::format("T8 {}那段还在等，先输 t8_stop", t8Name(mT8->where)));
     if (mAuto) return say("正在自动跑，先输 t_auto_stop");
     if (mInstant) return say("现在一刷出来就清掉，先输 t_real");
-    if (!mW.villageAround({TX, data::kBedY, TZ})) return say("读不到测试村的村庄，先 t_build、t_v30");
-    mT8 = T8{};
-    say(std::format("T8 开始，等下一只铁傀儡，每 40 秒往外挪一段，最远 {} 格", std::end(data::kT8Steps)[-1]));
-    say(std::format("到头再停 {} 分钟，一直读名单", T8_DWELL / 1200));
-}
-
-void Sites::t8Capture(std::int64_t id, Vec3 const& at) {
     auto v = mW.villageAround({TX, data::kBedY, TZ});
-    if (!v) return;
-    mT8->waiting = false;
-    mT8->id      = id;
-    mT8->edge    = v->bounds.max.x;
-    mT8->at      = at;
-    mT8->step    = 0;
-    mTags[id]    = {"T8", now(), std::nullopt}; // not part of a test segment's deaths from here on
-    say("抓到一只，挪到跑道上");
-    t8Move();
+    if (!v) return say("读不到测试村的村庄，先 t_build、t_v10");
+    if (int n = tVillagers(); n / 10 != 1) return say(std::format("要 10 个村民（名额 1 个），现在 {} 个，先 go_t、t_v10", n));
+    if (mW.block({data::kT8CageX, P + 1, TZ}) != "minecraft:glass") return say("跑道还没搭，先输 t8_build");
+    if (where == 'p') {
+        auto const& g = data::kT8GateIn;
+        if (mW.block({g.x, g.y, g.z}) != "minecraft:portal") {
+            if (mW.block({g.x, P, g.z}) != "minecraft:obsidian") {
+                runQuiet(data::kT8Gate);
+                mW.run("give @s flint_and_steel");
+            }
+            return say("门框在跑道上，用打火石点门里最下面那格，出紫色的门再输一次 t8_portal");
+        }
+    }
+    if (!mT8) mT8 = T8{};
+    auto& s = *mT8;
+    // The golem held from before goes on when the village still lists it and it can be found here.
+    if (s.id) {
+        bool listed = listedIn(v, s.id);
+        auto found  = mW.entities(GOLEM, s.at, 16);
+        auto it     = std::find_if(found.begin(), found.end(), [&](auto const& e) { return e.id == s.id; });
+        if (listed && it == found.end()) {
+            return say("关着的那只还在名单上，可这里读不到它（在下界？）：先把它打掉，「傀儡」变 0 再输");
+        }
+        if (listed) {
+            s.at = it->pos;
+        } else {
+            if (it != found.end()) {
+                mW.remove(s.id);
+                say("笼子里那只不在名单上了，清掉换一只");
+            }
+            mTags.erase(s.id);
+            s.id = 0;
+        }
+    }
+    s.where = where;
+    s.since = 0;
+    s.offAt.reset();
+    s.away = false;
+    if (!s.id) {
+        s.waiting = true;
+        return say(std::format("T8 {}：等测试村刷下一只铁傀儡，刷出来先关进跑道东头的笼子", t8Name(where)));
+    }
+    s.waiting = false;
+    t8Begin();
 }
 
-void Sites::t8Move() {
+bool Sites::t8Tp(Vec3 const& to) {
     auto& s  = *mT8;
-    int   d  = data::kT8Steps[s.step];
-    Vec3  to{std::floor(s.edge) + d + 0.5, static_cast<double>(P + 1), TZ + 0.5};
     bool  ok = mW.run(std::format(
         "tp @e[type=iron_golem,c=1,x={:.2f},y={:.2f},z={:.2f},r=4] {} {} {}",
         s.at.x,
@@ -2496,92 +2536,112 @@ void Sites::t8Move() {
         to.y,
         to.z
     ));
-    if (!ok) {
-        auto last = s;
-        mT8.reset();
-        if (last.step > 0 && !last.seen) { // could not be read in the step before either: likely out of the loaded chunks
-            say(std::format("{} 格那段读不到这只，挪不过去，T8 停了", data::kT8Steps[last.step - 1]));
-            return t8Record(last, false, data::kT8Steps[last.step - 1], std::nullopt, "unreadable");
-        }
-        return say("没找到那只铁傀儡，T8 停了");
-    }
-    s.at         = to;
-    s.movedAt    = now();
-    s.unseenTold = false;
-    say(std::format("铁傀儡在村庄盒子外 {} 格了，第 {}/{} 段", d, s.step + 1, std::size(data::kT8Steps)));
+    if (ok) s.at = to;
+    return ok;
 }
 
-// One tests.jsonl line for T8. result: "left" (off the list while it could be read), "stayed" (still listed at the end),
-// "unseen_off_list" (off the list while the golem could not be read: not counted as leaving), "unreadable".
-void Sites::t8Record(T8 const& s, bool left, int step, std::optional<double> boxDist, char const* result) {
-    nlohmann::json j{{"kind", "t8"}, {"left", left}, {"result", result}, {"step", step}, {"farthest", std::end(data::kT8Steps)[-1]},
-                     {"seconds", (now() - s.movedAt) / 20}, {"day", mW.today()}, {"at", mW.clock()}};
-    if (boxDist) j["boxDist"] = *boxDist;
-    if (s.dwellAt) j["dwellSec"] = (now() - s.dwellAt) / 20;
+void Sites::t8Capture(std::int64_t id, Vec3 const& at) {
+    auto& s   = *mT8;
+    s.waiting = false;
+    s.id      = id;
+    s.at      = at;
+    s.listed  = false;
+    s.takenAt = now();
+    mTags[id] = {"T8", now(), std::nullopt}; // not part of a test segment's deaths from here on
+    if (!t8Tp({data::kT8Hold[0], data::kT8Hold[1], data::kT8Hold[2]})) {
+        mTags.erase(id);
+        s.id    = 0;
+        s.where = 0;
+        return say("没挪动那只铁傀儡，T8 停了");
+    }
+    say("抓到一只，关进笼子了，等它进名单");
+}
+
+void Sites::t8Begin() {
+    auto& s = *mT8;
+    if (s.where == 'p') {
+        if (!t8Tp({data::kT8GateTo[0], data::kT8GateTo[1], data::kT8GateTo[2]})) {
+            s.where = 0;
+            return say("没把它送进门，T8 停了");
+        }
+        say("送进下界门了");
+    } else if (s.where == 'o') {
+        auto const& g = data::kGo_t8_out;
+        if (!mW.run(std::format("tp @s {} {} {} facing {} {} {}", g.at[0], g.at[1], g.at[2], g.look[0], g.look[1], g.look[2]))) {
+            s.where = 0;
+            return say("传送失败，T8 停了");
+        }
+        say("人送到测试村西边了：笼子离这里 14 个区块，在模拟距离 12 外面；平台看得见，别走开");
+    } else {
+        say("关在笼子里（盒子外约 130 格），人在 go_t8，都在模拟距离里");
+    }
+    s.since = now();
+    say("开始等 25 分钟（游戏时间），测试村刷出下一只就报第几秒；可以 /vv skip 25 20");
+}
+
+void Sites::t8Spawned(std::int64_t id) {
+    auto& s = *mT8;
+    if (id == s.id) return;
+    bool listed = listedIn(mW.villageAround({TX, data::kBedY, TZ}), s.id);
+    say(std::format("第 {} 秒测试村刷出下一只了，那时名单上{}关着的那只", (now() - s.since) / 20, listed ? "还有" : "已经没有"));
+    t8End("spawned");
+}
+
+// One tests.jsonl line for a hold. result: "spawned" (the village's next golem came), "none" (25 minutes and none),
+// "died" (the held golem died during the hold).
+void Sites::t8End(char const* result) {
+    auto& s      = *mT8;
+    bool  listed = listedIn(mW.villageAround({TX, data::kBedY, TZ}), s.id);
+    nlohmann::json j{{"kind", "t8"},          {"where", t8Key(s.where)}, {"result", result},       {"seconds", (now() - s.since) / 20},
+                     {"listedAtEnd", listed}, {"away", s.away},          {"day", mW.today()},      {"at", mW.clock()}};
+    if (s.offAt) j["offSec"] = (*s.offAt - s.since) / 20;
     mW.append("tests", j);
+    char w  = s.where;
+    s.where = 0;
+    s.since = 0;
+    std::string_view r = result;
+    if (r == "died") return;
+    if (r == "none") say(std::format("等满 25 分钟，测试村没刷下一只，名单上{}关着的那只", listed ? "还有" : "已经没有"));
+    if (w == 'o') say("回看台：/ifd go_t8");
+    if (w == 'p' && listed) say("它还在名单上：从门过去把它打掉，回来看「傀儡」变 0 再接着测");
+    say(w == 'f' ? "下一处：t8_out" : w == 'o' ? "下一处：t8_portal" : "三处测完了，t8_clear 拆跑道");
 }
 
 void Sites::t8Second() {
-    if (!mT8 || mT8->waiting) return;
+    if (!mT8 || !mT8->where || mT8->waiting) return;
     auto& s = *mT8;
     auto  v = mW.villageAround({TX, data::kBedY, TZ});
     if (!v) {
-        mT8.reset();
+        s.where = 0;
         return say("读不到测试村的村庄了，T8 停了");
     }
-    auto found = mW.entities(GOLEM, s.at, 6);
-    auto it    = std::find_if(found.begin(), found.end(), [&](auto const& e) { return e.id == s.id; });
-    s.seen     = it != found.end();
-    if (s.seen) s.at = it->pos;
-    bool listed = std::find(v->golems.begin(), v->golems.end(), s.id) != v->golems.end();
-    if (listed) s.listedOnce = true;
-    auto secs  = (now() - s.movedAt) / 20;
-    int  d     = data::kT8Steps[s.step];
-    bool atEnd = s.step + 1 == static_cast<int>(std::size(data::kT8Steps));
-    if (!s.seen && !listed && !s.listedOnce) {
-        mT8.reset();
-        return say("跑道上那只没了，T8 停了");
-    }
-    if (!listed && !s.listedOnce) {
-        if (now() - s.movedAt < T8_JOIN) return;
-        s.waiting = true; // never on the list: wait for the next one
+    bool listed = listedIn(v, s.id);
+    auto found  = mW.entities(GOLEM, s.at, 16);
+    if (auto it = std::find_if(found.begin(), found.end(), [&](auto const& e) { return e.id == s.id; }); it != found.end()) s.at = it->pos;
+    if (!s.since) { // taken: wait for it to show up on the list before the hold begins
+        if (listed) {
+            s.listed = true;
+            return t8Begin();
+        }
+        if (now() - s.takenAt < T8_JOIN) return;
+        mW.remove(s.id);
         mTags.erase(s.id);
-        return say("这只没进名额，等下一只");
+        s.id      = 0;
+        s.waiting = true;
+        return say("这只没进名单，清掉，等下一只");
     }
-    if (!s.seen && !s.unseenTold) {
-        s.unseenTold = true;
-        say(std::format("{} 格这段读不到这只铁傀儡，可能不在加载范围里", d));
-    }
-    if (!listed) {
-        auto last = s;
-        mT8.reset();
-        if (!last.seen) { // off the list, but the golem itself cannot be read here: said as it is, not as leaving
-            say(std::format("名单上没它了，可这段读不到它，不算离开名额，{} 格那段的第 {} 秒", d, secs));
-            return t8Record(last, false, d, std::nullopt, "unseen_off_list");
+    if (auto p = mW.player(); p && !s.away) {
+        auto const& g = s.where == 'o' ? data::kGo_t8_out : data::kGo_t8;
+        if (std::hypot(p->x - g.at[0], p->y - g.at[1], p->z - g.at[2]) > T8_AWAY) {
+            s.away = true;
+            say("人离开看台了，这段照跑，结果里记一笔");
         }
-        double dist = boxDistance(v->bounds, last.at);
-        if (last.dwellAt) {
-            say(std::format("离开名额了，在村庄盒子外 {:.1f} 格，到头停到第 {} 秒", dist, (now() - last.dwellAt) / 20));
-        } else {
-            say(std::format("离开名额了，在村庄盒子外 {:.1f} 格，{} 格那一段的第 {} 秒", dist, d, secs));
-        }
-        return t8Record(last, true, d, dist, "left");
     }
-    if (s.dwellAt) { // at the far end, waiting
-        if (now() - s.dwellAt < T8_DWELL) return;
-        auto last = s;
-        mT8.reset();
-        say(std::format("到头停了 {} 分钟还在名单上，盒子外 {} 格", T8_DWELL / 1200, d));
-        return t8Record(last, false, d, std::nullopt, "stayed");
+    if (!listed && !s.offAt) {
+        s.offAt = now();
+        say(std::format("第 {} 秒名单上没它了（「傀儡」该变 0），接着看刷不刷下一只", (now() - s.since) / 20));
     }
-    if (now() - s.movedAt < T8_EVERY) return;
-    if (!atEnd) {
-        ++s.step;
-        t8Move();
-        return;
-    }
-    s.dwellAt = now();
-    say(std::format("到头了，在盒子外 {} 格停 {} 分钟", d, T8_DWELL / 1200));
+    if (now() - s.since >= T8_HOLD) t8End("none");
 }
 
 void Sites::onGolemDie(std::int64_t id, std::string const& cause) {
@@ -2616,6 +2676,17 @@ void Sites::onGolemDie(std::int64_t id, std::string const& cause) {
         if (mSeg && g.seg == mSeg->n) {
             ++mSeg->died;
             mSeg->killT.push_back(took);
+        }
+    } else if (g.where == "T8") {
+        if (mT8 && mT8->id == id) {
+            if (mT8->where && mT8->since) {
+                say(std::format("关着的那只死了（{}），这段停了，重输一次", cause));
+                t8End("died");
+            } else if (mT8->where) {
+                mT8->waiting = true;
+                say("抓到的那只死了，等下一只");
+            }
+            mT8->id = 0;
         }
     } else if (g.where == "R7") {
         if (mR7.golem && mR7.golem->id == id && !mR7.golem->dead) r7Died(took, cause);
@@ -2713,7 +2784,7 @@ void Sites::command(std::string const& m, std::optional<Vec3> src) {
         say("三叉戟：go_r7 r7_build r7_fire r7_wet r7_dry r7_drop r7_check r7_kick r7_clear");
         say("测试村：go_t go_t_top / t_build / t_v30 t_v20 t_v10 / t_work / t_auto_a t_auto_b t_auto_c t_auto_stop t_long / t_show t_maps t_forget");
         say("测试村手动：t_start t_stop / t_real t_instant / t_wet t_p19 t_p17 t_p15 t_p13 t_p11 t_p9 t_p7 t_p5 / t_blocks / t_lava t_fire t_soul / t_clear");
-        say("测试村东边：go_t8 t8_build t8_start t8_stop t8_clear / go_t10 t10_88 t10_96 t10_100 t10_104 t10_read t10_clear");
+        say("测试村东边：go_t8 t8_build t8_far t8_out t8_portal t8_stop t8_clear / go_t10 t10_88 t10_96 t10_100 t10_104 t10_read t10_clear");
         say("小村：go_h go_h_top / h_build / h_v10 / h_work / h_auto_a h_auto_b h_auto_stop / h_show h_maps h_read h_forget / h_clear");
         say("天气：sun / weather_on　清怪：mobs（测试村、小村里的怪每秒清掉，默认开，再输一次关）");
     } else if (m == "sun") {
@@ -2823,20 +2894,35 @@ void Sites::command(std::string const& m, std::optional<Vec3> src) {
     } else if (m == "t8_build") {
         guarded("t8", [&] {
             runQuiet(data::kT8Build);
-            say("T8 跑道搭好了，村民上过班再输 t8_start");
+            say("T8 跑道搭好了，东头是笼子；10 个村民上过班再输 t8_far");
         });
     } else if (m == "t8_clear") {
         guarded("t8", [&] {
+            bool gone = false;
+            if (mT8 && mT8->id) { // the caged golem would keep the village's one place after the runway is gone
+                auto found = mW.entities(GOLEM, mT8->at, 16);
+                if (std::any_of(found.begin(), found.end(), [&](auto const& e) { return e.id == mT8->id; })) {
+                    mW.remove(mT8->id);
+                    gone = true;
+                }
+                mTags.erase(mT8->id);
+            }
             mT8.reset();
             runQuiet(data::kT8Clear);
-            say("T8 跑道拆掉了");
+            say(gone ? "T8 跑道拆掉了，关着的那只也清掉了" : "T8 跑道拆掉了");
         });
-    } else if (m == "t8_start") {
-        t8Start(src);
+    } else if (m == "t8_far") {
+        t8Hold('f', src);
+    } else if (m == "t8_out") {
+        t8Hold('o', src);
+    } else if (m == "t8_portal") {
+        t8Hold('p', src);
     } else if (m == "t8_stop") {
-        if (!mT8) return say("T8 没在跑");
-        mT8.reset();
-        say("T8 停了");
+        if (!mT8 || !mT8->where) return say("T8 没在等");
+        mT8->where   = 0;
+        mT8->waiting = false;
+        mT8->since   = 0;
+        say("T8 停了，关着的那只留着");
     } else if (m == "r7_build") {
         guarded("r7", [&] { r7Build(); });
     } else if (m == "r7_clear") {
@@ -2939,7 +3025,7 @@ void Sites::command(std::string const& m, std::optional<Vec3> src) {
         });
     } else if (m == "t_v10" || m == "t_v20" || m == "t_v30") {
         // 12-05: T8 reads the test village's golem list; changing its villagers mid-run changes the village under test.
-        if (mT8) return say("T8 在跑，换村民会改掉正在测的村子，先输 t8_stop");
+        if (mT8 && mT8->where) return say("T8 在等，换村民会改掉正在测的村子，先输 t8_stop");
         tFill(std::atoi(m.c_str() + 3), src);
     } else if (m == "t_work") {
         tWork();
