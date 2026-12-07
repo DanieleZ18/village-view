@@ -2628,16 +2628,18 @@ void Sites::t8End(char const* result) {
     if (w == 'o') say("回看台：/ifd go_t8");
     if (w == 'd') {
         int const depth = data::kT8Drops[s.drop];
-        if (listed) {
-            s.drop = 0;
-            return say(std::format("掉 {} 格还占名额，更浅的不用测了；t8_clear 拆跑道", depth));
-        }
-        if (s.drop + 1 < static_cast<int>(std::size(data::kT8Drops))) {
+        int const below = data::kBedY - 12 - (P + 1 - depth); // under the village box (12 below the centre bed)
+        if (!listed && s.drop + 1 < static_cast<int>(std::size(data::kT8Drops))) {
             ++s.drop;
             return say(std::format("掉 {} 格不占了。下一档 {} 格，再输 t8_drop", depth, data::kT8Drops[s.drop]));
         }
         s.drop = 0;
-        return say(std::format("掉 {} 格也不占了，几档都做完了；t8_clear 拆跑道", depth));
+        return say(std::format(
+            "掉 {} 格（村庄范围下面 {} 格）{}；t8_clear 拆跑道",
+            depth,
+            below,
+            listed ? "还占名额" : "不占了"
+        ));
     }
     say(w == 'f'   ? "下一处：t8_out"
         : w == 'o' ? "下一处：t8_late"

@@ -925,7 +925,7 @@ static void fallInShaft(FakeWorld& w) {
     }
 }
 
-TEST_CASE("ifd sites: T8 drop opens the pen floor after 30 seconds; still listed at the bottom, shallower falls are skipped") {
+TEST_CASE("ifd sites: T8 drop opens the pen floor after 30 seconds; still listed at the bottom after 25 minutes") {
     FakeWorld w;
     w.fakeLeave = 1e9;
     Sites s(w);
@@ -934,25 +934,25 @@ TEST_CASE("ifd sites: T8 drop opens the pen floor after 30 seconds; still listed
     w.onSim = [&] { fallInShaft(w); };
     s.command("t8_drop", w.pl);
     w.advance(20L * 60 * 20, [&] { return w.seen("开始等 25 分钟"); });
-    CHECK(w.seen("撤掉脚下的地板，让它掉 160 格（比中心床低 155 格）"));
+    CHECK(w.seen("撤掉脚下的地板，让它掉 66 格（比中心床低 61 格）"));
     w.advance(200);
     CHECK(w.seen("落到底了"));
-    CHECK_EQ(w.getB(3020, P - 160, TZ), "minecraft:glass");
+    CHECK_EQ(w.getB(3020, P - 66, TZ), "minecraft:glass");
     CHECK_EQ(w.getB(3020, P, TZ), "minecraft:glass"); // the pen floor is back
     auto k0 = w.log.size();
     w.advance(20L * 60 * 26, [&] { return w.seen("等满 25 分钟", k0); });
-    CHECK(w.seen("掉 160 格还占名额，更浅的不用测了；t8_clear 拆跑道", k0));
+    CHECK(w.seen("掉 66 格（村庄范围下面 49 格）还占名额；t8_clear 拆跑道", k0));
     auto const& r = w.streams["tests"].back();
     CHECK(r.value("where", "") == "drop");
-    CHECK_EQ(r.value("depth", 0), 160);
+    CHECK_EQ(r.value("depth", 0), 66);
     CHECK(r.value("landed", false));
     CHECK(r.value("listedAtEnd", false));
     s.command("t8_clear", w.pl);
-    CHECK_EQ(w.getB(3020, P - 160, TZ), "minecraft:air");
+    CHECK_EQ(w.getB(3020, P - 66, TZ), "minecraft:air");
     CHECK(w.unknown.empty());
 }
 
-TEST_CASE("ifd sites: T8 drop goes on to the next shallower depth when the fall freed the place") {
+TEST_CASE("ifd sites: T8 drop says the fall freed the place when the golem leaves the list and the next one spawns") {
     FakeWorld w;
     w.fakeLeave = 1e9;
     Sites s(w);
@@ -968,13 +968,8 @@ TEST_CASE("ifd sites: T8 drop goes on to the next shallower depth when the fall 
     };
     s.command("t8_drop", w.pl);
     w.advance(20L * 60 * 40, [&] { return w.seen("刷出下一只了"); });
-    CHECK(w.seen("掉 160 格不占了。下一档 64 格，再输 t8_drop"));
-    auto k0 = w.log.size();
-    s.command("t8_drop", w.pl);
-    w.advance(20L * 60 * 20, [&] { return w.seen("开始等 25 分钟", k0); });
-    CHECK(w.seen("让它掉 64 格", k0));
-    CHECK_EQ(w.getB(3020, P - 160, TZ), "minecraft:air"); // the deeper box is taken away
-    CHECK_EQ(w.getB(3020, P - 64, TZ), "minecraft:glass");
+    CHECK(w.seen("掉 66 格（村庄范围下面 49 格）不占了；t8_clear 拆跑道"));
+    CHECK(!w.streams["tests"].back().value("listedAtEnd", true));
     CHECK(w.unknown.empty());
 }
 
