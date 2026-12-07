@@ -867,6 +867,8 @@ inline constexpr std::string_view kT8Build[] = {
     R"c(fill 3011 287 -157 3170 288 -157 glass)c",
     R"c(fill 3171 287 -163 3171 288 -157 glass)c",
     R"c(fill 3155 287 -162 3155 288 -158 glass)c",
+    R"c(fill 3018 287 -162 3018 288 -158 glass)c",
+    R"c(fill 3022 287 -162 3022 288 -158 glass)c",
 };
 
 inline constexpr std::string_view kT8Clear[] = {
@@ -878,6 +880,13 @@ inline constexpr std::string_view kT8Gate[] = {
     R"c(fill 3080 287 -161 3080 289 -159 air)c",
 };
 
+inline constexpr std::string_view kT8Panes[] = {
+    R"c(fill 3079 287 -162 3079 288 -158 glass_pane)c",
+    R"c(fill 3081 287 -162 3081 288 -158 glass_pane)c",
+};
+
+inline constexpr double kT8Near[] = {3020.5, 287, -159.5};   // 12-07：村边小围栏里站的地方
+inline constexpr int kT8PenX = 3018;   // 村边围栏西墙
 inline constexpr double kT8Hold[] = {3163.5, 287, -159.5};   // 12-06 晚：铁傀儡关在笼子里这一格
 inline constexpr double kT8GateTo[] = {3080.5, 287, -159.5};   // 送进下界门站的地方
 inline constexpr Pos kT8GateIn = {3080, 287, -160};   // 门里最下面正中那格：点着了是 portal

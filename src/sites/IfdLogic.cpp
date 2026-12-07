@@ -93,6 +93,7 @@ data::Go const* goOf(std::string_view z) {
 // its place for a while; one column says 20 minutes (low trust). The runway steps of 12-05 never left simulation distance 12.
 constexpr std::uint64_t T8_HOLD = 25 * 60 * 20;
 constexpr std::uint64_t T8_JOIN = 10 * 20; // a golem not on the list this long after it was taken never joined it
+constexpr std::uint64_t T8_SETTLE = 30 * 20; // 12-07: on the list in the pen by the village this long before it is sent
 constexpr double        T8_AWAY = 8;       // the player more than this from the hold's stand: noted in the record
 
 // R7 (12-04): watch the four piston heads this long; warn when a golem lives this long.
@@ -187,7 +188,7 @@ std::vector<std::string> const& Sites::names() {
             "t_v10",     "t_work",    "t_start",    "t_stop",      "t_show",     "t_real",     "t_instant",
             "t_wet",     "t_lava",    "t_fire",     "t_auto_a",    "t_auto_b",   "t_auto_c",   "t_auto_stop",
             "t_maps",    "t_forget",  "go_r4",      "r4_build",    "r4_clear",   "go_t8",      "t8_build",
-            "t8_far",    "t8_out",    "t8_portal",  "t8_stop",     "t8_clear",   "go_r7",      "r7_build",
+            "t8_far",    "t8_out",    "t8_portal",  "t8_late",  "t8_stop",     "t8_clear",   "go_r7",      "r7_build",
             "r7_fire",   "r7_wet",
             "r7_dry",    "r7_drop",   "r7_check",   "r7_kick",     "r7_clear",   "t_blocks",   "r5_rod",
             "t_soul",    "t_long",    "go_t10",     "t10_read",    "t10_clear",  "mobs",
@@ -2466,8 +2467,9 @@ void Sites::r5Read(int step, int gen) {
 // blocks and 32 below; killed, the village spawned the next one 65 seconds later. Now three holds of 25 minutes each.
 
 namespace {
-char const* t8Name(char w) { return w == 'o' ? "出模拟距离" : w == 'p' ? "下界门" : "远处"; }
-char const* t8Key(char w) { return w == 'o' ? "out" : w == 'p' ? "portal" : "far"; }
+char const* t8Name(char w) { return w == 'o' ? "出模拟距离" : w == 'p' ? "下界门" : w == 'l' ? "晚送" : "远处"; }
+char const* t8Key(char w) { return w == 'o' ? "out" : w == 'p' ? "portal" : w == 'l' ? "late" : "far"; }
+bool        t8Settles(char w) { return w == 'l' || w == 'p'; } // stands by the village first
 bool        listedIn(std::optional<VillageGolems> const& v, std::int64_t id) {
     return v && std::find(v->golems.begin(), v->golems.end(), id) != v->golems.end();
 }
@@ -2482,6 +2484,9 @@ void Sites::t8Hold(char where, std::optional<Vec3> src) {
     if (!v) return say("读不到测试村的村庄，先 t_build、t_v10");
     if (int n = tVillagers(); n / 10 != 1) return say(std::format("要 10 个村民（名额 1 个），现在 {} 个，先 go_t、t_v10", n));
     if (mW.block({data::kT8CageX, P + 1, TZ}) != "minecraft:glass") return say("跑道还没搭，先输 t8_build");
+    if (t8Settles(where) && mW.block({data::kT8PenX, P + 1, TZ}) != "minecraft:glass") {
+        return say("跑道是旧的，没有村边的围栏，先输 t8_build");
+    }
     if (where == 'p') {
         auto const& g = data::kT8GateIn;
         if (mW.block({g.x, g.y, g.z}) != "minecraft:portal") {
@@ -2491,6 +2496,7 @@ void Sites::t8Hold(char where, std::optional<Vec3> src) {
             }
             return say("门框在跑道上，用打火石点门里最下面那格，出紫色的门再输一次 t8_portal");
         }
+        runQuiet(data::kT8Panes); // only once lit, or the player cannot reach the frame
     }
     if (!mT8) mT8 = T8{};
     auto& s = *mT8;
@@ -2502,12 +2508,12 @@ void Sites::t8Hold(char where, std::optional<Vec3> src) {
         if (listed && it == found.end()) {
             return say("关着的那只还在名单上，可这里读不到它（在下界？）：先把它打掉，「傀儡」变 0 再输");
         }
-        if (listed) {
+        if (listed && !t8Settles(where)) {
             s.at = it->pos;
         } else {
             if (it != found.end()) {
                 mW.remove(s.id);
-                say("笼子里那只不在名单上了，清掉换一只");
+                say(listed ? "笼子里那只清掉，换一只新的" : "笼子里那只不在名单上了，清掉换一只");
             }
             mTags.erase(s.id);
             s.id = 0;
@@ -2519,7 +2525,7 @@ void Sites::t8Hold(char where, std::optional<Vec3> src) {
     s.away = false;
     if (!s.id) {
         s.waiting = true;
-        return say(std::format("T8 {}：等测试村刷下一只铁傀儡，刷出来先关进跑道东头的笼子", t8Name(where)));
+        return say(std::format("T8 {}：等测试村刷下一只铁傀儡，刷出来先{}", t8Name(where), t8Settles(where) ? "放进村边的围栏" : "关进跑道东头的笼子"));
     }
     s.waiting = false;
     t8Begin();
@@ -2547,14 +2553,16 @@ void Sites::t8Capture(std::int64_t id, Vec3 const& at) {
     s.at      = at;
     s.listed  = false;
     s.takenAt = now();
+    s.listedAt.reset();
     mTags[id] = {"T8", now(), std::nullopt}; // not part of a test segment's deaths from here on
-    if (!t8Tp({data::kT8Hold[0], data::kT8Hold[1], data::kT8Hold[2]})) {
+    auto const* to = t8Settles(s.where) ? data::kT8Near : data::kT8Hold;
+    if (!t8Tp({to[0], to[1], to[2]})) {
         mTags.erase(id);
         s.id    = 0;
         s.where = 0;
         return say("没挪动那只铁傀儡，T8 停了");
     }
-    say("抓到一只，关进笼子了，等它进名单");
+    say(t8Settles(s.where) ? "抓到一只，放进村边的围栏了，等它进名单" : "抓到一只，关进笼子了，等它进名单");
 }
 
 void Sites::t8Begin() {
@@ -2564,7 +2572,13 @@ void Sites::t8Begin() {
             s.where = 0;
             return say("没把它送进门，T8 停了");
         }
-        say("送进下界门了");
+        say("在村边待满 30 秒还在名单上，送进下界门了");
+    } else if (s.where == 'l') {
+        if (!t8Tp({data::kT8Hold[0], data::kT8Hold[1], data::kT8Hold[2]})) {
+            s.where = 0;
+            return say("没挪动那只铁傀儡，T8 停了");
+        }
+        say("在村边待满 30 秒还在名单上，一步传到跑道东头的笼子（盒子外约 130 格）");
     } else if (s.where == 'o') {
         auto const& g = data::kGo_t8_out;
         if (!mW.run(std::format("tp @s {} {} {} facing {} {} {}", g.at[0], g.at[1], g.at[2], g.look[0], g.look[1], g.look[2]))) {
@@ -2576,6 +2590,8 @@ void Sites::t8Begin() {
         say("关在笼子里（盒子外约 130 格），人在 go_t8，都在模拟距离里");
     }
     s.since = now();
+    s.offAt.reset();
+    s.goneAt.reset();
     say("开始等 25 分钟（游戏时间），测试村刷出下一只就报第几秒；可以 /vv skip 25 20");
 }
 
@@ -2595,6 +2611,9 @@ void Sites::t8End(char const* result) {
     nlohmann::json j{{"kind", "t8"},          {"where", t8Key(s.where)}, {"result", result},       {"seconds", (now() - s.since) / 20},
                      {"listedAtEnd", listed}, {"away", s.away},          {"day", mW.today()},      {"at", mW.clock()}};
     if (s.offAt) j["offSec"] = (*s.offAt - s.since) / 20;
+    if (s.where == 'p') j["through"] = s.goneAt.has_value();
+    if (s.goneAt) j["goneSec"] = (*s.goneAt - s.since) / 20;
+    bool through = s.goneAt.has_value();
     mW.append("tests", j);
     char w  = s.where;
     s.where = 0;
@@ -2603,8 +2622,12 @@ void Sites::t8End(char const* result) {
     if (r == "died") return;
     if (r == "none") say(std::format("等满 25 分钟，测试村没刷下一只，名单上{}关着的那只", listed ? "还有" : "已经没有"));
     if (w == 'o') say("回看台：/ifd go_t8");
-    if (w == 'p' && listed) say("它还在名单上：从门过去把它打掉，回来看「傀儡」变 0 再接着测");
-    say(w == 'f' ? "下一处：t8_out" : w == 'o' ? "下一处：t8_portal" : "三处测完了，t8_clear 拆跑道");
+    if (w == 'p' && !through) say("它没过门，一直在门里");
+    if (w == 'p' && through && listed) say("它还在名单上：想接着测就从门过去把它打掉，回来看「傀儡」变 0");
+    say(w == 'f'   ? "下一处：t8_out"
+        : w == 'o' ? "下一处：t8_portal"
+        : w == 'l' ? "下一处：t8_portal（想再测一次就再输 t8_late）"
+                   : "测完了，t8_clear 拆跑道");
 }
 
 void Sites::t8Second() {
@@ -2617,10 +2640,30 @@ void Sites::t8Second() {
     }
     bool listed = listedIn(v, s.id);
     auto found  = mW.entities(GOLEM, s.at, 16);
-    if (auto it = std::find_if(found.begin(), found.end(), [&](auto const& e) { return e.id == s.id; }); it != found.end()) s.at = it->pos;
+    auto it     = std::find_if(found.begin(), found.end(), [&](auto const& e) { return e.id == s.id; });
+    bool here   = it != found.end();
+    if (here) s.at = it->pos;
     if (!s.since) { // taken: wait for it to show up on the list before the hold begins
+        if (s.listedAt) { // 'l', 'p': standing by the village
+            if (!listed) {
+                mW.append("tests", {{"kind", "t8"}, {"where", t8Key(s.where)}, {"result", "dropped_near"},
+                                    {"seconds", (now() - *s.listedAt) / 20}, {"day", mW.today()}, {"at", mW.clock()}});
+                mW.remove(s.id);
+                mTags.erase(s.id);
+                s.id = 0;
+                s.listedAt.reset();
+                s.waiting = true;
+                return say("这只在村边就掉出名单了，记一笔，清掉等下一只");
+            }
+            if (now() - *s.listedAt < T8_SETTLE) return;
+            return t8Begin();
+        }
         if (listed) {
             s.listed = true;
+            if (t8Settles(s.where)) {
+                s.listedAt = now();
+                return say("进名单了，在村边再待 30 秒");
+            }
             return t8Begin();
         }
         if (now() - s.takenAt < T8_JOIN) return;
@@ -2636,6 +2679,10 @@ void Sites::t8Second() {
             s.away = true;
             say("人离开看台了，这段照跑，结果里记一笔");
         }
+    }
+    if (s.where == 'p' && !here && !s.goneAt) {
+        s.goneAt = now();
+        say(std::format("第 {} 秒门这边读不到它了（过门了）", (now() - s.since) / 20));
     }
     if (!listed && !s.offAt) {
         s.offAt = now();
@@ -2784,7 +2831,7 @@ void Sites::command(std::string const& m, std::optional<Vec3> src) {
         say("三叉戟：go_r7 r7_build r7_fire r7_wet r7_dry r7_drop r7_check r7_kick r7_clear");
         say("测试村：go_t go_t_top / t_build / t_v30 t_v20 t_v10 / t_work / t_auto_a t_auto_b t_auto_c t_auto_stop t_long / t_show t_maps t_forget");
         say("测试村手动：t_start t_stop / t_real t_instant / t_wet t_p19 t_p17 t_p15 t_p13 t_p11 t_p9 t_p7 t_p5 / t_blocks / t_lava t_fire t_soul / t_clear");
-        say("测试村东边：go_t8 t8_build t8_far t8_out t8_portal t8_stop t8_clear / go_t10 t10_88 t10_96 t10_100 t10_104 t10_read t10_clear");
+        say("测试村东边：go_t8 t8_build t8_far t8_out t8_portal t8_late t8_stop t8_clear / go_t10 t10_88 t10_96 t10_100 t10_104 t10_read t10_clear");
         say("小村：go_h go_h_top / h_build / h_v10 / h_work / h_auto_a h_auto_b h_auto_stop / h_show h_maps h_read h_forget / h_clear");
         say("天气：sun / weather_on　清怪：mobs（测试村、小村里的怪每秒清掉，默认开，再输一次关）");
     } else if (m == "sun") {
@@ -2917,6 +2964,8 @@ void Sites::command(std::string const& m, std::optional<Vec3> src) {
         t8Hold('o', src);
     } else if (m == "t8_portal") {
         t8Hold('p', src);
+    } else if (m == "t8_late") {
+        t8Hold('l', src);
     } else if (m == "t8_stop") {
         if (!mT8 || !mT8->where) return say("T8 没在等");
         mT8->where   = 0;

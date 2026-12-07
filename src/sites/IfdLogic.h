@@ -282,6 +282,9 @@ private:
     // of game time the village is watched for its next golem: with 10 villagers there is one place, so a new golem means the
     // held one no longer takes it. where: 'f' caged, player on go_t8; 'o' caged, player on go_t8_out (the cage is out of
     // simulation distance 12 from there); 'p' through the portal on the runway.
+    // 12-07: 'l' (late), the control for the two 12-06 results: the golem first stands in a pen by the village for 30
+    // seconds on the list, then goes to the cage in one teleport. 'p' settles in the pen the same way, and glass panes
+    // either side of the lit portal keep it from walking out.
     void t8Hold(char where, std::optional<Vec3> src);
     void t8Capture(std::int64_t id, Vec3 const& at);
     void t8Begin();                    // the held golem is listed: put it in place, the 25 minutes start
@@ -389,11 +392,13 @@ private:
         Vec3                         at;                // where it was last seen or put
         bool                         listed  = false;   // seen on the village's golem list since it was taken
         std::uint64_t                takenAt = 0;
-        char                         where   = 0;       // a hold under way: 'f', 'o', 'p' (0: none)
+        char                         where   = 0;       // a hold under way: 'f', 'o', 'p', 'l' (0: none)
         bool                         waiting = false;   // the hold waits for the village's next golem
         std::uint64_t                since   = 0;       // tick the 25 minutes began (0: not yet)
         std::optional<std::uint64_t> offAt;             // the held golem first read off the list during this hold
         bool                         away = false;      // the player left the stand during this hold
+        std::optional<std::uint64_t> listedAt;          // 'l', 'p': on the list in the pen since
+        std::optional<std::uint64_t> goneAt;            // 'p': first not found by the gate (through it)
     };
     std::optional<T8> mT8;
 

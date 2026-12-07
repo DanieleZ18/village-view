@@ -672,7 +672,7 @@ TEST_CASE("ifd sites: go remembers where you came from; unknown names are report
     s.command("t_nope", w.pl);
     CHECK(w.seen("不认识的指令：t_nope"));
     CHECK(std::find(Sites::names().begin(), Sites::names().end(), "t_p5") != Sites::names().end());
-    CHECK_EQ(Sites::names().size(), 96u); // 12-05: 13 small village names; 12-05 second trial: r5_rod; 12-06: mobs; 12-06 evening: t8_start -> t8_far, t8_out, t8_portal
+    CHECK_EQ(Sites::names().size(), 97u); // 12-05: 13 small village names; 12-05 second trial: r5_rod; 12-06: mobs; 12-06 evening: t8_start -> t8_far, t8_out, t8_portal; 12-07: t8_late
 }
 
 TEST_CASE("ifd sites: R4 builds the villager safety stand; building again replaces the test villagers") {
@@ -852,16 +852,22 @@ TEST_CASE("ifd sites: T8 portal puts up the gate first, then sends a listed gole
     auto k0      = w.log.size();
     cmd("t8_portal");
     w.advance(20L * 60 * 20, [&] { return w.seen("开始等 25 分钟", k0); });
-    CHECK(w.seen("抓到一只，关进笼子了，等它进名单", k0));
+    CHECK(w.seen("抓到一只，放进村边的围栏了，等它进名单", k0));
+    CHECK(w.seen("进名单了，在村边再待 30 秒", k0));
     CHECK(w.seen("送进下界门了", k0));
+    CHECK_EQ(w.getB(3079, P + 1, TZ), "minecraft:glass_pane"); // it cannot walk out of the portal
+    CHECK_EQ(w.getB(3081, P + 2, TZ), "minecraft:glass_pane");
+    w.advance(60);
+    CHECK(w.seen("门这边读不到它了（过门了）", k0));
     w.advance(20L * 60 * 26, [&] { return w.seen("等满 25 分钟", k0); });
     CHECK(w.seen("等满 25 分钟，测试村没刷下一只，名单上还有关着的那只", k0));
-    CHECK(w.seen("它还在名单上：从门过去把它打掉，回来看「傀儡」变 0 再接着测", k0));
-    CHECK(w.seen("三处测完了，t8_clear 拆跑道", k0));
+    CHECK(w.seen("它还在名单上：想接着测就从门过去把它打掉，回来看「傀儡」变 0", k0));
+    CHECK(w.seen("测完了，t8_clear 拆跑道", k0));
     auto const& r = w.streams["tests"].back();
     CHECK(r.value("where", "") == "portal");
     CHECK(r.value("result", "") == "none");
     CHECK(r.value("listedAtEnd", false));
+    CHECK(r.value("through", false));
     // Another hold while it is listed but out of reach is not started.
     k0 = w.log.size();
     cmd("t8_far");
@@ -870,7 +876,98 @@ TEST_CASE("ifd sites: T8 portal puts up the gate first, then sends a listed gole
     CHECK(w.seen("T8 跑道拆掉了", k0));
     CHECK_EQ(w.getB(3080, P, TZ), "minecraft:air");
     CHECK_EQ(w.getB(3080, P + 4, TZ - 2), "minecraft:air");
+    CHECK_EQ(w.getB(3079, P + 1, TZ), "minecraft:air");
     CHECK(w.unknown.empty());
+}
+
+// 12-07: the control for 12-06's two results. A golem moved far the instant it spawned dropped off the list, one walked out
+// step by step did not. This one settles by the village first and then goes in a single teleport.
+TEST_CASE("ifd sites: T8 late keeps a new golem by the village 30 seconds, then one teleport to the cage") {
+    FakeWorld w;
+    w.fakeLeave = 1e9;
+    Sites s(w);
+    w.sites = &s;
+    t8Ready(w, s);
+    CHECK_EQ(w.getB(3018, P + 1, TZ), "minecraft:glass"); // the pen by the village
+    CHECK_EQ(w.getB(3022, P + 2, TZ), "minecraft:glass");
+    std::uint64_t penAt = 0, cageAt = 0;
+    w.onSim = [&] {
+        for (auto const& [id, e] : w.ents) {
+            if (e.type != GOLEM) continue;
+            if (!penAt && e.pos.x > 3018 && e.pos.x < 3022) penAt = w.t;
+            if (!cageAt && e.pos.x > 3155) cageAt = w.t;
+        }
+        // Fake rule: a golem in the cage drops off the list.
+        std::erase_if(w.listed, [&](std::int64_t id) {
+            auto it = w.ents.find(id);
+            return it != w.ents.end() && it->second.pos.x > 3155;
+        });
+    };
+    s.command("t8_late", w.pl);
+    CHECK(w.seen("T8 晚送：等测试村刷下一只铁傀儡，刷出来先放进村边的围栏"));
+    w.advance(20L * 60 * 20, [&] { return w.seen("开始等 25 分钟"); });
+    CHECK(w.seen("抓到一只，放进村边的围栏了，等它进名单"));
+    CHECK(w.seen("进名单了，在村边再待 30 秒"));
+    CHECK(w.seen("在村边待满 30 秒还在名单上，一步传到跑道东头的笼子（盒子外约 130 格）"));
+    w.advance(20);
+    CHECK(penAt > 0 && cageAt >= penAt + 600);
+    auto k0 = w.log.size();
+    w.advance(20L * 60 * 25, [&] { return w.seen("刷出下一只了", k0); });
+    CHECK(w.seen("下一处：t8_portal（想再测一次就再输 t8_late）", k0));
+    auto const& r = w.streams["tests"].back();
+    CHECK(r.value("where", "") == "late");
+    CHECK(r.value("result", "") == "spawned");
+    CHECK(r.contains("offSec"));
+    // A second go takes a fresh golem, never the one in the cage.
+    k0 = w.log.size();
+    s.command("t8_late", w.pl);
+    CHECK(w.seen("笼子里那只不在名单上了，清掉换一只", k0));
+    CHECK(w.seen("等测试村刷下一只铁傀儡", k0));
+    CHECK(w.unknown.empty());
+}
+
+TEST_CASE("ifd sites: T8 late notes a golem that drops off while still by the village, and takes the next one") {
+    FakeWorld w;
+    w.fakeLeave = 1e9;
+    Sites s(w);
+    w.sites = &s;
+    t8Ready(w, s);
+    std::uint64_t penAt = 0;
+    w.onSim = [&] {
+        for (auto const& [id, e] : w.ents) {
+            if (!penAt && e.type == GOLEM && e.pos.x > 3018 && e.pos.x < 3022) penAt = w.t;
+        }
+        if (penAt && w.t > penAt + 100) {
+            std::erase_if(w.listed, [&](std::int64_t id) {
+                auto it = w.ents.find(id);
+                return it != w.ents.end() && it->second.pos.x > 3018 && it->second.pos.x < 3022;
+            });
+        }
+    };
+    s.command("t8_late", w.pl);
+    w.advance(20L * 60 * 20, [&] { return w.seen("在村边就掉出名单了"); });
+    CHECK(w.seen("在村边就掉出名单了，记一笔，清掉等下一只"));
+    CHECK(!w.seen("开始等 25 分钟"));
+    auto const& r = w.streams["tests"].back();
+    CHECK(r.value("where", "") == "late");
+    CHECK(r.value("result", "") == "dropped_near");
+    s.command("t8_stop", w.pl);
+    CHECK(w.unknown.empty());
+}
+
+TEST_CASE("ifd sites: T8 late and portal ask for a rebuild on a runway without the pen") {
+    FakeWorld w;
+    w.fakeLeave = 1e9;
+    Sites s(w);
+    w.sites = &s;
+    t8Ready(w, s);
+    w.setB(3018, P + 1, TZ, "minecraft:air");
+    auto k0 = w.log.size();
+    s.command("t8_late", w.pl);
+    CHECK(w.seen("跑道是旧的，没有村边的围栏，先输 t8_build", k0));
+    k0 = w.log.size();
+    s.command("t8_portal", w.pl);
+    CHECK(w.seen("跑道是旧的，没有村边的围栏，先输 t8_build", k0));
 }
 
 TEST_CASE("ifd sites: T8 records a held golem that dies during a hold, and asks for 10 villagers") {
