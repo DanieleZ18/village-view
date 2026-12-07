@@ -2941,7 +2941,7 @@ void Sites::command(std::string const& m, std::optional<Vec3> src) {
     } else if (m == "t8_build") {
         guarded("t8", [&] {
             runQuiet(data::kT8Build);
-            say("T8 跑道搭好了，东头是笼子；10 个村民上过班再输 t8_far");
+            say("T8 跑道搭好了，东头是笼子；10 个村民上过班再输 t8_late");
         });
     } else if (m == "t8_clear") {
         guarded("t8", [&] {
