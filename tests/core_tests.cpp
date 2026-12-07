@@ -170,6 +170,20 @@ TEST_CASE("#9 #30 #10: glass blocks itself and the 8 around; a snow layer only i
     CHECK(std::find(spots.begin(), spots.end(), vv::BlockPos{1, 104, 1}) != spots.end());
 }
 
+TEST_CASE("nether portal: the cells beside it still spawn, nothing spawns inside it (recording 12-07)") {
+    std::map<std::tuple<int, int, int>, vv::BlockInfo> world;
+    for (int x = -3; x <= 3; ++x)
+        for (int z = -3; z <= 3; ++z) world[{x, 103, z}] = blk("minecraft:smooth_stone");
+    for (int x = -3; x <= 3; ++x) {
+        world[{x, 103, 0}] = blk("minecraft:obsidian");
+        for (int y = 104; y <= 106; ++y) world[{x, y, 0}] = blk("minecraft:portal");
+    }
+    auto spots = vv::findSpawnableSpots({{-2, 103, -2}, {2, 105, 2}}, reader(world));
+    CHECK_EQ(spots.size(), 20u);
+    CHECK(std::find(spots.begin(), spots.end(), vv::BlockPos{0, 104, 1}) != spots.end());
+    CHECK(std::find(spots.begin(), spots.end(), vv::BlockPos{0, 104, 0}) == spots.end());
+}
+
 TEST_CASE("#28: beds and glass are not floors; top slab is, bottom slab is not") {
     auto bed = blk("minecraft:bed");
     CHECK(!vv::isValidSpawnFloor(&bed));

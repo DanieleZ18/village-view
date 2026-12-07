@@ -92,6 +92,9 @@ bool isBlockingNeighbor(BlockInfo const* info) {
     if (!info || info->isAir) return false;
     if (info->typeId.empty()) return false;
     if (info->typeId == "minecraft:snow_layer") return false;
+    // Nether portal: golems spawn right beside it but not inside it (recording 12-07: 7 portal rows two cells apart,
+    // every free cell touches a portal, 102 golems spawned there and none in a portal row).
+    if (info->typeId == "minecraft:portal") return false;
     return !isPassableHeadspace(info);
 }
 
