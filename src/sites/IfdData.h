@@ -873,23 +873,64 @@ inline constexpr std::string_view kT8Build[] = {
 
 inline constexpr std::string_view kT8Clear[] = {
     R"c(fill 3011 286 -163 3171 290 -157 air)c",
+    R"c(fill 3016 126 -165 3024 129 -155 air)c",
+    R"c(fill 3016 222 -165 3024 225 -155 air)c",
+    R"c(fill 3016 254 -165 3024 257 -155 air)c",
+    R"c(fill 3016 266 -165 3024 269 -155 air)c",
 };
 
-inline constexpr std::string_view kT8Gate[] = {
-    R"c(fill 3080 286 -162 3080 290 -158 obsidian)c",
-    R"c(fill 3080 287 -161 3080 289 -159 air)c",
+inline constexpr std::string_view kT8PenFloor[] = {
+    R"c(fill 3019 286 -162 3021 286 -158 glass)c",
 };
 
-inline constexpr std::string_view kT8Panes[] = {
-    R"c(fill 3079 287 -162 3079 288 -158 glass_pane)c",
-    R"c(fill 3081 287 -162 3081 288 -158 glass_pane)c",
+inline constexpr std::string_view kT8PenOpen[] = {
+    R"c(fill 3019 286 -162 3021 286 -158 air)c",
 };
 
+inline constexpr std::string_view kT8DropClear[] = {
+    R"c(fill 3016 126 -165 3024 129 -155 air)c",
+    R"c(fill 3016 222 -165 3024 225 -155 air)c",
+    R"c(fill 3016 254 -165 3024 257 -155 air)c",
+    R"c(fill 3016 266 -165 3024 269 -155 air)c",
+};
+
+inline constexpr std::string_view kT8DropCage0[] = {
+    R"c(fill 3016 126 -165 3024 126 -155 glass)c",
+    R"c(fill 3016 127 -165 3024 129 -165 glass)c",
+    R"c(fill 3016 127 -155 3024 129 -155 glass)c",
+    R"c(fill 3016 127 -165 3016 129 -155 glass)c",
+    R"c(fill 3024 127 -165 3024 129 -155 glass)c",
+};
+
+inline constexpr std::string_view kT8DropCage1[] = {
+    R"c(fill 3016 222 -165 3024 222 -155 glass)c",
+    R"c(fill 3016 223 -165 3024 225 -165 glass)c",
+    R"c(fill 3016 223 -155 3024 225 -155 glass)c",
+    R"c(fill 3016 223 -165 3016 225 -155 glass)c",
+    R"c(fill 3024 223 -165 3024 225 -155 glass)c",
+};
+
+inline constexpr std::string_view kT8DropCage2[] = {
+    R"c(fill 3016 254 -165 3024 254 -155 glass)c",
+    R"c(fill 3016 255 -165 3024 257 -165 glass)c",
+    R"c(fill 3016 255 -155 3024 257 -155 glass)c",
+    R"c(fill 3016 255 -165 3016 257 -155 glass)c",
+    R"c(fill 3024 255 -165 3024 257 -155 glass)c",
+};
+
+inline constexpr std::string_view kT8DropCage3[] = {
+    R"c(fill 3016 266 -165 3024 266 -155 glass)c",
+    R"c(fill 3016 267 -165 3024 269 -165 glass)c",
+    R"c(fill 3016 267 -155 3024 269 -155 glass)c",
+    R"c(fill 3016 267 -165 3016 269 -155 glass)c",
+    R"c(fill 3024 267 -165 3024 269 -155 glass)c",
+};
+
+inline constexpr std::span<std::string_view const> kT8DropCage[] = {kT8DropCage0, kT8DropCage1, kT8DropCage2, kT8DropCage3};   // 和 kT8Drops 同序
+inline constexpr int kT8Drops[] = {160, 64, 32, 20};   // 往下掉几格，从深到浅
 inline constexpr double kT8Near[] = {3020.5, 287, -159.5};   // 12-07：村边小围栏里站的地方
 inline constexpr int kT8PenX = 3018;   // 村边围栏西墙
 inline constexpr double kT8Hold[] = {3163.5, 287, -159.5};   // 12-06 晚：铁傀儡关在笼子里这一格
-inline constexpr double kT8GateTo[] = {3080.5, 287, -159.5};   // 送进下界门站的地方
-inline constexpr Pos kT8GateIn = {3080, 287, -160};   // 门里最下面正中那格：点着了是 portal
 inline constexpr int kT8CageX = 3155;   // 笼子西墙，笼子里 x 比它大
 inline constexpr int kT10Dists[] = {88, 96, 100, 104};   // 前哨床头离中心床几格（x 差）
 // 每档：床头、村民格（村民的脚）、酿造台，和 kT10Dists 同序
