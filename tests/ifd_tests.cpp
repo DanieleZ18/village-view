@@ -2805,6 +2805,23 @@ TEST_CASE("ifd sites: T14 puts a cleric on the centre bed and nine farmers in fo
     dump(lines);
 }
 
+// 12-09 third run: count_start was on at the T14 stand, so golems on the platform were tagged for the counter and never
+// went to T14, the one left alive took the village's only golem place and nothing more came. T14's own come first now.
+TEST_CASE("ifd sites: T14 takes its golems even while count_start counts round the stand") {
+    FakeWorld w;
+    Sites     s(w);
+    w.sites  = &s;
+    auto cmd = [&](char const* n) { s.command(n, w.pl); };
+    cmd("go_t14");
+    cmd("t14_build");
+    cmd("count_start");
+    CHECK(w.seen("开始计数"));
+    auto g = w.spawn(GOLEM, {WX + 2.5, d::kWPlatY + 1.0, WZ - 6.5}); // where one stayed on 12-09
+    w.advance(5);
+    CHECK(!w.ents.contains(g));
+    CHECK(std::any_of(w.streams["tests"].begin(), w.streams["tests"].end(), [](auto const& j) { return j.value("kind", "") == "t14_golem"; }));
+}
+
 // 12-09 first run: in two of three fills a farmer went to the head of the claim table and the centre followed him to his bed
 // in a field. The user wants the case where it stays: the site is built again and the villagers put in again, up to 8 tries.
 TEST_CASE("ifd sites: T14 builds again and puts the villagers in again while a farmer leads the claim table, 8 tries at most") {

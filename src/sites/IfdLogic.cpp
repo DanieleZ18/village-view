@@ -3012,6 +3012,9 @@ void Sites::r7Check(std::optional<Vec3> src) {
 
 void Sites::onGolemSpawn(std::int64_t id, Vec3 const& l) {
     if (mTags.contains(id)) return;
+    // T14 before the counter (12-09 third run: count_start at the T14 stand took its golems, the one left alive kept the
+    // village's only golem place and nothing more came).
+    if (inWide(l)) return wSpawn(id, l);
     auto t = now();
     if (mC.on && !mC.tEnd && inMain(l)) {
         ++mC.spawned;
@@ -3078,8 +3081,6 @@ void Sites::onGolemSpawn(std::int64_t id, Vec3 const& l) {
         }
     } else if (inSmall(l)) {
         hSpawn(id, l); // small village (12-05)
-    } else if (inWide(l)) {
-        wSpawn(id, l); // T14 (12-09)
     }
 }
 
