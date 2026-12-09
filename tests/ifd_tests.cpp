@@ -54,6 +54,7 @@ public:
     std::uint32_t                                                       seed = 12345;
     std::vector<std::string>                                            log;
     std::vector<std::string>                                            unknown;
+    std::vector<std::string>                                            ran; // every command, in order
     std::map<std::tuple<int, int, int>, std::string>                    blocks;
     std::map<std::tuple<int, int, int>, std::string>                    states; // the "[...]" written with setblock / fill
     std::map<std::tuple<int, int, int>, vv::ifd::ContainerInfo>         boxes;  // contents of dispensers, chests, hoppers
@@ -238,6 +239,7 @@ public:
     }
 
     bool run(std::string const& c) override {
+        ran.push_back(c);
         auto a = words(c);
         if (a.empty()) return false;
         auto num  = [&](std::size_t i) { return std::stod(a.at(i)); };
@@ -2614,8 +2616,28 @@ TEST_CASE("ifd data: T14 keeps the fields 14+ blocks off the centre bed and in t
     CHECK_EQ(w.countBlocks("minecraft:composter"), 0);
     CHECK_EQ(w.countBlocks("minecraft:water"), 4);
     CHECK(w.countBlocks("minecraft:wheat") > 0 && w.countBlocks("minecraft:carrots") > 0 && w.countBlocks("minecraft:potatoes") > 0);
-    for (auto c : d::kWPoisOn) w.run(std::string(c));
-    CHECK_EQ(w.countBlocks("minecraft:composter"), 9);
+    // Each farmer's own bed and composter, in his field, put down by the mod one at a time; the other ten beds after them.
+    CHECK_EQ(std::size(d::kWManBed), 9u);
+    CHECK_EQ(std::size(d::kWManJob), 9u);
+    CHECK_EQ(std::size(d::kWRestBeds), 10u);
+    auto inF = [](d::Field const& f, int x, int z) { return x > f.x1 && x < f.x2 && z > f.z1 && z < f.z2; };
+    std::size_t k = 0;
+    for (auto const& f : d::kWFields) {
+        for (int i = 0; i < f.men; ++i, ++k) {
+            CHECK(inF(f, d::kWMen[k].x, d::kWMen[k].z));
+            CHECK(inF(f, d::kWManBed[k].x, d::kWManBed[k].z));
+            CHECK(inF(f, d::kWManJob[k].x, d::kWManJob[k].z));
+        }
+    }
+    CHECK_EQ(std::size(d::kWFarBed), 3u);
+    CHECK_EQ(std::size(d::kWFarJob), 3u);
+    CHECK_EQ(std::size(d::kWFarRest), 2u);
+    for (auto const& b : d::kWFarBed) CHECK(inF(d::kWFar, b.x, b.z));
+    for (auto const& b : d::kWFarJob) CHECK(inF(d::kWFar, b.x, b.z));
+    for (auto const& b : d::kWFarRest) CHECK(inF(d::kWFar, b.x, b.z));
+    for (auto c : d::kWFarBuild) w.run(std::string(c));
+    CHECK_EQ(w.countBlocks("minecraft:composter"), 0);
+    CHECK_EQ(w.countBlocks("minecraft:bed"), 1);
     CHECK(w.unknown.empty());
 }
 
@@ -2650,6 +2672,36 @@ TEST_CASE("ifd sites: T14 puts a cleric on the centre bed and nine farmers in fo
     CHECK_EQ(w.countBlocks("minecraft:bed"), 20);
     CHECK_EQ(w.countBlocks("minecraft:composter"), 9);
     CHECK_EQ(w.countBlocks("minecraft:brewing_stand"), 1);
+    // One farmer at a time, after his own bed and composter (12-09 second run: with every bed and composter down at once the
+    // game handed them out in its own order, farmers took beds and composters in other fields); the other ten beds after
+    // the last farmer.
+    auto first = [&](std::string const& p, long from = 0) {
+        for (auto i = static_cast<std::size_t>(from); i < w.ran.size(); ++i) {
+            if (w.ran[i].starts_with(p)) return static_cast<long>(i);
+        }
+        return -1L;
+    };
+    auto last = [&](std::string const& p) {
+        for (auto i = w.ran.size(); i-- > 0;) {
+            if (w.ran[i].starts_with(p)) return static_cast<long>(i);
+        }
+        return -1L;
+    };
+    auto bedCmd = [&](int x, int z) { return std::format("setblock {} {} {} bed", x, WY, z); };
+    auto jobCmd = [&](int x, int z) { return std::format("setblock {} {} {} composter", x, WY, z); };
+    long prev   = 0;
+    for (std::size_t k = 0; k < std::size(d::kWMen); ++k) {
+        auto bed = first(bedCmd(d::kWManBed[k].x, d::kWManBed[k].z));
+        auto job = first(jobCmd(d::kWManJob[k].x, d::kWManJob[k].z));
+        auto man = first(std::format("summon villager {} {} {} ", d::kWMen[k].x, d::kWMen[k].y, d::kWMen[k].z));
+        CHECK(prev < bed);
+        CHECK(prev < job);
+        CHECK(bed < man);
+        CHECK(job < man);
+        prev = man;
+    }
+    for (auto const& b : d::kWRestBeds) CHECK(first(bedCmd(b.x, b.z)) > prev);
+    CHECK(w.seen("9 个农民都认上了自己区里的床和堆肥桶"));
     auto k0 = w.log.size();
     cmd("t14_v10");
     CHECK(w.seen("T14 已经放过村民了，要重来先输 t14_build", k0));
@@ -2673,7 +2725,26 @@ TEST_CASE("ifd sites: T14 puts a cleric on the centre bed and nine farmers in fo
     CHECK(done);
     CHECK(w.seen("T14 名单第一的村民换了，他的床在", k0));
     CHECK(w.seen("东区挪到离中心床 40～48 格了", k0));
-    CHECK(w.seen("挪远的东区有人认上了，10 秒后开始 B 段", k0));
+    CHECK(w.seen("挪远的东区放好了：3 个农民认上了新床和堆肥桶，床放回 20 张，10 秒后开始 B 段", k0));
+    // The move: the spare beds out first (no free bed but the moved field's), the farmers over, then the moved field's beds
+    // and composters one at a time, the spare beds back last.
+    {
+        auto tp   = first("tp @e[type=villager_v2");
+        auto out  = first(std::format("fill {} {} {} {} {} {} air", d::kWRestBeds[0].x, WY, d::kWRestBeds[0].z - 1, d::kWRestBeds[0].x, WY,
+                                      d::kWRestBeds[0].z));
+        long prevF = tp;
+        CHECK(out >= 0);
+        CHECK(out < tp);
+        for (std::size_t i = 0; i < std::size(d::kWFarBed); ++i) {
+            auto bed = first(bedCmd(d::kWFarBed[i].x, d::kWFarBed[i].z), tp);
+            auto job = first(jobCmd(d::kWFarJob[i].x, d::kWFarJob[i].z), tp);
+            CHECK(prevF < bed);
+            CHECK(prevF < job);
+            prevF = std::max(bed, job);
+        }
+        for (auto const& b : d::kWFarRest) CHECK(first(bedCmd(b.x, b.z), tp) > prevF);
+        CHECK(last(bedCmd(d::kWRestBeds[0].x, d::kWRestBeds[0].z)) > prevF);
+    }
     CHECK(w.seen("T14 B（东区挪到 40～48 格外）段开始", k0));
     CHECK(w.seen("T14 中心挪了：(3000, 282, -960) → ", k0));
     std::vector<nlohmann::json> segs;

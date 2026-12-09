@@ -178,6 +178,7 @@ private:
         int                   failed  = 0;     // summons that failed
         bool                  away    = false; // "went away, stopped" said; waiting for the player to come back
         int                   tries   = 0;     // T14: which time the site has been built and the villagers put in
+        int                   missed  = 0;     // T14: farmers that did not claim their own bed and composter in time
         std::function<void()> then;
     };
     static Layout const& testLayout();
@@ -289,6 +290,9 @@ private:
     void wRestart(int gen);          // the next try, once the player is by the site
     void wRetry(std::string const& where);
     std::optional<std::string> wJump(); // where the centre went, if it left the centre bed or a farmer leads the table
+    bool wClaimed(BlockPos const& p, int kind); // a villager of T14's village holds the bed (head) or job site at p
+    void wPair(int gen, BlockPos bed, BlockPos job, int waited, std::function<void(bool)> then); // wait for both to be claimed
+    void wFarPlace(int gen, std::size_t i);
     void wFarmers(int gen, std::size_t next);
     void wSample(bool talk);
     void wSpawn(std::int64_t id, Vec3 const& l);
@@ -435,6 +439,8 @@ private:
     Fill                        mWFill;
     bool                        mWSeen  = false; // a golem spawned here since T14 was built
     bool                        mWMoved = false; // the east field is out (segment B)
+    bool                        mWMoveDone = false; // ... and its beds and composters are down and claimed, the spare beds back
+    int                         mWFarOk    = 0;     // moved farmers that claimed a new bed and composter
     std::optional<WSeg>         mWSeg;
     std::optional<WAuto>        mWAuto;
     WLast                       mWLast;

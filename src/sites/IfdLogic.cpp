@@ -2062,6 +2062,8 @@ constexpr std::uint64_t W_SETTLE_MAX   = 120 * 20;     // B: wait this long for 
 constexpr std::uint64_t W_SETTLE_AFTER = 10 * 20;      // then this long before counting
 constexpr int           W_TELL         = 5;            // golems off the platform said in chat per segment
 constexpr int           W_TRIES        = 8;            // builds and fills at most while the centre keeps leaving the centre bed
+constexpr int           W_PUT_GAP      = 40;           // a farmer's bed and composter down, then him this many ticks later
+constexpr int           W_CLAIM_MAX    = 15 * 20;      // how long to wait for him to claim them before going on
 
 bool inWide(Vec3 const& l) {
     return in(l.x, data::kWX - 30, data::kWX + 52) && in(l.z, data::kWZ - 28, data::kWZ + 36) && in(l.y, data::kWBedY - 12, data::kWBedY + 16);
@@ -2148,9 +2150,11 @@ void Sites::wReset() {
     if (mWSeg) wEnd("重搭或拆了，中途停了");
     mWFill.filling = false;
     ++mWFill.gen; // villagers still waiting to be placed are dropped
-    mWSeen  = false;
-    mWMoved = false;
-    mWLast  = {};
+    mWSeen     = false;
+    mWMoved    = false;
+    mWMoveDone = false;
+    mWFarOk    = 0;
+    mWLast     = {};
     for (auto const& e : mW.entities(GOLEM, {data::kWX + 0.5, static_cast<double>(data::kWBedY), data::kWZ + 0.5}, 64)) {
         if (inWide(e.pos)) mW.remove(e.id);
     }
@@ -2253,6 +2257,23 @@ std::optional<std::string> Sites::wJump() {
     return std::nullopt;
 }
 
+bool Sites::wClaimed(BlockPos const& p, int kind) {
+    for (auto const& v : mW.villages()) {
+        for (auto const& q : v.pois) {
+            if (q.kind != kind || !q.ownerId) continue;
+            if (kind == 0 ? bedAt(q.pos, p) : (q.pos.x == p.x && q.pos.y == p.y && q.pos.z == p.z)) return true;
+        }
+    }
+    return false;
+}
+
+void Sites::wPair(int gen, BlockPos bed, BlockPos job, int waited, std::function<void(bool)> then) {
+    if (gen != mWFill.gen) return;
+    if (wClaimed(bed, 0) && wClaimed(job, 2)) return then(true);
+    if (waited >= W_CLAIM_MAX) return then(false);
+    after(20, [this, gen, bed, job, waited, then] { wPair(gen, bed, job, waited + 20, then); });
+}
+
 void Sites::wFarmers(int gen, std::size_t next) {
     auto&       f = mWFill;
     auto const& v = wideLayout();
@@ -2271,9 +2292,8 @@ void Sites::wFarmers(int gen, std::size_t next) {
     }
     if (f.bedsDue) {
         f.bedsDue = false;
+        f.missed  = 0;
         reportCenterBed(v);
-        placeBeds(v);
-        runAll(data::kWPoisOn);
         cmd(std::format("setblock {} {} {} brewing_stand", v.pods[0].x, v.podY, v.pods[0].wz));
         after(100, [this, gen] { wFarmers(gen, 0); });
         return;
@@ -2281,12 +2301,29 @@ void Sites::wFarmers(int gen, std::size_t next) {
     if (next > 0 && f.tries < W_TRIES) {
         if (auto j = wJump()) return wRetry(*j); // no use putting the rest in; the last try is put in in full
     }
+    // 12-09 second run: with every bed and composter down at once the game handed them out in its own order (not the
+    // nearest), farmers took beds and composters in other fields. So a farmer's own bed and composter go down just before
+    // him, with no other free one about, and the next waits till he has claimed both.
     if (next < std::size(data::kWMen)) {
-        auto const& m = data::kWMen[next];
-        if (!cmd(std::format("summon villager {} {} {} 0 0 minecraft:become_farmer", m.x, m.y, m.z))) ++f.failed;
-        after(100, [this, gen, next] { wFarmers(gen, next + 1); });
+        BlockPos bed{data::kWManBed[next].x, data::kWBedY, data::kWManBed[next].z};
+        BlockPos job{data::kWManJob[next].x, data::kWBedY, data::kWManJob[next].z};
+        cmd(std::format("setblock {} {} {} {}", bed.x, bed.y, bed.z, data::kBedBlock));
+        cmd(std::format("setblock {} {} {} composter", job.x, job.y, job.z));
+        after(W_PUT_GAP, [this, gen, next, bed, job] {
+            if (gen != mWFill.gen) return;
+            auto const& m = data::kWMen[next];
+            if (!cmd(std::format("summon villager {} {} {} 0 0 minecraft:become_farmer", m.x, m.y, m.z))) ++mWFill.failed;
+            wPair(gen, bed, job, 0, [this, gen, next](bool ok) {
+                if (!ok) {
+                    ++mWFill.missed;
+                    say(std::format("第 {} 个农民 15 秒没认上自己的床和堆肥桶，接着放下一个", next + 1));
+                }
+                wFarmers(gen, next + 1);
+            });
+        });
         return;
     }
+    for (auto const& b : data::kWRestBeds) cmd(std::format("setblock {} {} {} {}", b.x, data::kWBedY, b.z, data::kBedBlock));
     after(200, [this, gen] {
         if (gen != mWFill.gen) return;
         auto jump = wJump();
@@ -2297,6 +2334,8 @@ void Sites::wFarmers(int gen, std::size_t next) {
         int  want      = static_cast<int>(std::size(data::kWMen));
         say(std::format("放完了：中心床旁边 {} 个牧师，四个区 {} 个农民", pod ? 1 : 0, men));
         if (!pod || men < want) say(std::format("少了 {} 个，输 t14_build 重来", (pod ? 0 : 1) + want - men));
+        say(mWFill.missed == 0 ? std::format("{} 个农民都认上了自己区里的床和堆肥桶", want)
+                               : std::format("有 {} 个农民没按时认上自己区里的床和堆肥桶，输 t14_build 重来", mWFill.missed));
         wSample(true);
         if (!jump) return say("输 t14_work 拨到上班，再输 t14_auto");
         mW.append("tests", nlohmann::json{
@@ -2536,17 +2575,47 @@ void Sites::wEnd(std::string const& note) {
     mWSeg.reset();
 }
 
-// Segment B: the east field again 40 to 48 blocks out (beds and composters with it), its farmers teleported there (their
-// work record goes with them), the old field taken away.
+// Segment B: the east field again 40 to 48 blocks out, its farmers teleported there (their work record goes with them),
+// the old field taken away. The spare beds come up first, so the moved farmers can only claim the moved field's beds and
+// composters, which go down one pair at a time (as in the fill); the spare beds go back last.
 void Sites::wMove() {
+    for (auto const& b : data::kWRestBeds) {
+        cmd(std::format("fill {} {} {} {} {} {} air", b.x, data::kWBedY, b.z - 1, b.x, data::kWBedY, b.z));
+    }
     runAll(data::kWFarBuild);
     auto const& e  = data::kWFields[data::kWEast];
     auto const& to = data::kWFarSpot;
     cmd(std::format("tp @e[type=villager_v2,x={},y={},z={},dx={},dy={},dz={}] {} {} {}", e.x1, data::kWBedY - 1, e.z1, e.x2 - e.x1, 4,
                     e.z2 - e.z1, to.x + 0.5, to.y, to.z + 0.5));
     runQuiet(data::kWEastClear);
-    mWMoved = true;
-    say("东区挪到离中心床 40～48 格了（出了村庄初始盒子），农民传过去了，等他们认上新床");
+    mWMoved    = true;
+    mWMoveDone = false;
+    mWFarOk    = 0;
+    say("东区挪到离中心床 40～48 格了（出了村庄初始盒子），农民传过去了；多出来的床先收起来，新床和堆肥桶一套一套放，等他们认上");
+    int gen = mWFill.gen;
+    after(W_PUT_GAP, [this, gen] { wFarPlace(gen, 0); });
+}
+
+void Sites::wFarPlace(int gen, std::size_t i) {
+    if (gen != mWFill.gen) return;
+    if (i < std::size(data::kWFarBed)) {
+        BlockPos bed{data::kWFarBed[i].x, data::kWBedY, data::kWFarBed[i].z};
+        BlockPos job{data::kWFarJob[i].x, data::kWBedY, data::kWFarJob[i].z};
+        cmd(std::format("setblock {} {} {} {}", bed.x, bed.y, bed.z, data::kBedBlock));
+        cmd(std::format("setblock {} {} {} composter", job.x, job.y, job.z));
+        wPair(gen, bed, job, 0, [this, gen, i](bool ok) {
+            mWFarOk += ok ? 1 : 0;
+            wFarPlace(gen, i + 1);
+        });
+        return;
+    }
+    auto const& e   = data::kWFields[data::kWEast];
+    auto        put = [this](data::Cell const& b) { cmd(std::format("setblock {} {} {} {}", b.x, data::kWBedY, b.z, data::kBedBlock)); };
+    for (auto const& b : data::kWFarRest) put(b);
+    for (auto const& b : data::kWRestBeds) {
+        if (b.x < e.x1 || b.x > e.x2 || b.z < e.z1 || b.z > e.z2) put(b); // the old east field's went with it
+    }
+    mWMoveDone = true;
 }
 
 void Sites::wAutoTick() {
@@ -2580,9 +2649,10 @@ void Sites::wAutoTick() {
     }
     if (a.phase == 3) {
         if (!a.settled) {
-            if (mWLast.farClaimed || t - a.t >= W_SETTLE_MAX) {
+            if (mWMoveDone || t - a.t >= W_SETTLE_MAX) {
                 a.settled = t;
-                say(mWLast.farClaimed ? "挪远的东区有人认上了，10 秒后开始 B 段" : "两分钟了挪远的东区还没人认，照样开始 B 段");
+                say(mWMoveDone ? std::format("挪远的东区放好了：{} 个农民认上了新床和堆肥桶，床放回 20 张，10 秒后开始 B 段", mWFarOk)
+                               : std::string("两分钟了挪远的东区还没放好，照样开始 B 段"));
             }
         } else if (t - *a.settled >= W_SETTLE_AFTER) {
             a.phase = 4;

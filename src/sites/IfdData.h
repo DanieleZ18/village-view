@@ -1534,6 +1534,12 @@ inline constexpr Field kWFar = {"东区（挪远）", 3044, -960, 3039, -965, 30
 inline constexpr int kWEast = 1;   // B 段挪走的是 kWFields 里这一块
 inline constexpr Pos kWMen[] = {{2997, 282, -976}, {2999, 282, -976}, {3019, 282, -958}, {3021, 282, -958}, {3023, 282, -958}, {2997, 282, -933}, {2999, 282, -933}, {2977, 282, -958}, {2979, 282, -958}};   // 农民放在哪（脚），和 kWFields 同序
 inline constexpr Pos kWFarSpot = {3041, 282, -958};   // 东区农民传到这里
+inline constexpr Cell kWManBed[] = {{2996, -974}, {2998, -974}, {3018, -956}, {3020, -956}, {3022, -956}, {2996, -931}, {2998, -931}, {2976, -956}, {2978, -956}};   // 每个农民自己的床头，和 kWMen 同序（mod 一个一个放）
+inline constexpr Cell kWManJob[] = {{2996, -982}, {3004, -982}, {3018, -964}, {3026, -964}, {3022, -964}, {2996, -939}, {3004, -939}, {2976, -964}, {2984, -964}};   // 每个农民自己的堆肥桶，和 kWMen 同序
+inline constexpr Cell kWRestBeds[] = {{3000, -974}, {3002, -974}, {3004, -974}, {3024, -956}, {3026, -956}, {3000, -931}, {3002, -931}, {3004, -931}, {2980, -956}, {2982, -956}};   // 多出来的床，农民都认完再放
+inline constexpr Cell kWFarBed[] = {{3040, -956}, {3042, -956}, {3044, -956}};   // B 段挪远的东区：农民的床、堆肥桶、多出来的床
+inline constexpr Cell kWFarJob[] = {{3040, -964}, {3048, -964}, {3044, -964}};
+inline constexpr Cell kWFarRest[] = {{3046, -956}, {3048, -956}};
 inline constexpr std::string_view kWBuild[] = {
     R"c(kill @e[type=villager_v2,x=2974,y=278,z=-984,dx=76,dy=12,dz=55])c",
     R"c(kill @e[type=iron_golem,x=2974,y=278,z=-984,dx=76,dy=12,dz=55])c",
@@ -1673,18 +1679,6 @@ inline constexpr std::string_view kWClear[] = {
     R"c(fill 3046 278 -984 3050 290 -929 air)c",
 };
 
-inline constexpr std::string_view kWPoisOn[] = {
-    R"c(setblock 2996 282 -982 composter)c",
-    R"c(setblock 3004 282 -982 composter)c",
-    R"c(setblock 3018 282 -964 composter)c",
-    R"c(setblock 3026 282 -964 composter)c",
-    R"c(setblock 3022 282 -964 composter)c",
-    R"c(setblock 2996 282 -939 composter)c",
-    R"c(setblock 3004 282 -939 composter)c",
-    R"c(setblock 2976 282 -964 composter)c",
-    R"c(setblock 2984 282 -964 composter)c",
-};
-
 inline constexpr std::string_view kWFarBuild[] = {
     R"c(fill 3039 281 -965 3049 281 -955 grass_block)c",
     R"c(fill 3039 282 -965 3049 284 -955 glass)c",
@@ -1712,14 +1706,6 @@ inline constexpr std::string_view kWFarBuild[] = {
     R"c(setblock 3040 281 -958 glowstone)c",
     R"c(setblock 3044 281 -958 glowstone)c",
     R"c(setblock 3048 281 -958 glowstone)c",
-    R"c(setblock 3040 282 -956 bed ["direction"=0,"head_piece_bit"=true])c",
-    R"c(setblock 3042 282 -956 bed ["direction"=0,"head_piece_bit"=true])c",
-    R"c(setblock 3044 282 -956 bed ["direction"=0,"head_piece_bit"=true])c",
-    R"c(setblock 3046 282 -956 bed ["direction"=0,"head_piece_bit"=true])c",
-    R"c(setblock 3048 282 -956 bed ["direction"=0,"head_piece_bit"=true])c",
-    R"c(setblock 3048 282 -964 composter)c",
-    R"c(setblock 3040 282 -964 composter)c",
-    R"c(setblock 3044 282 -964 composter)c",
 };
 
 inline constexpr std::string_view kWEastClear[] = {
