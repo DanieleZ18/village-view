@@ -177,6 +177,7 @@ private:
         int                   target  = 0;     // how many villagers the fill was asked for
         int                   failed  = 0;     // summons that failed
         bool                  away    = false; // "went away, stopped" said; waiting for the player to come back
+        int                   tries   = 0;     // T14: which time the site has been built and the villagers put in
         std::function<void()> then;
     };
     static Layout const& testLayout();
@@ -284,6 +285,10 @@ private:
     int  wMenIn() const; // villagers in the fields (the moved east field counted where it is)
     void wReset();
     void wFill(std::optional<Vec3> src);
+    void wPlace();                   // one try: the cleric, then the beds, composters and farmers
+    void wRestart(int gen);          // the next try, once the player is by the site
+    void wRetry(std::string const& where);
+    std::optional<std::string> wJump(); // where the centre went, if it left the centre bed or a farmer leads the table
     void wFarmers(int gen, std::size_t next);
     void wSample(bool talk);
     void wSpawn(std::int64_t id, Vec3 const& l);

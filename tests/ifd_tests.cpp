@@ -2601,6 +2601,15 @@ TEST_CASE("ifd data: T14 keeps the fields 14+ blocks off the centre bed and in t
     for (int dx = -8; dx <= 8; ++dx)
         for (int dz = -8; dz <= 8; ++dz) plat += w.getB(WX + dx, d::kWPlatY, WZ + dz) == "minecraft:stone_bricks" ? 1 : 0;
     CHECK_EQ(plat, 277);
+    // 12-09 first run: farmers stepped from the composters onto two-high walls and fell off. The walls are three high now.
+    for (auto const& f : d::kWFields) {
+        for (int y = WY; y <= WY + 2; ++y) {
+            CHECK_EQ(w.getB(f.x1, y, f.cz), "minecraft:glass");
+            CHECK_EQ(w.getB(f.cx, y, f.z1), "minecraft:glass");
+            CHECK_EQ(w.getB(f.x2, y, f.cz + 2), "minecraft:glass");
+        }
+        CHECK_EQ(w.getB(f.cx - 1, WY + 2, f.cz + 2), "minecraft:air");
+    }
     CHECK_EQ(w.countBlocks("minecraft:bed"), 1); // the fields' beds wait for the centre bed's villager
     CHECK_EQ(w.countBlocks("minecraft:composter"), 0);
     CHECK_EQ(w.countBlocks("minecraft:water"), 4);
@@ -2723,4 +2732,63 @@ TEST_CASE("ifd sites: T14 puts a cleric on the centre bed and nine farmers in fo
     for (auto const& c : w.unknown) std::printf("    unknown command: %s\n", c.c_str());
     CHECK(w.unknown.empty());
     dump(lines);
+}
+
+// 12-09 first run: in two of three fills a farmer went to the head of the claim table and the centre followed him to his bed
+// in a field. The user wants the case where it stays: the site is built again and the villagers put in again, up to 8 tries.
+TEST_CASE("ifd sites: T14 builds again and puts the villagers in again while a farmer leads the claim table, 8 tries at most") {
+    FakeWorld              w;
+    Sites                  s(w);
+    w.sites                         = &s;
+    bool                   leadLast = true;
+    std::set<std::int64_t> babies;
+    auto village   = [&] { return wideVillage(w, leadLast, babies); };
+    w.villagesRule = village;
+    auto cmd       = [&](char const* n) { s.command(n, w.pl); };
+    auto retries   = [&] {
+        return std::count_if(w.streams["tests"].begin(), w.streams["tests"].end(), [](auto const& j) { return j.value("kind", "") == "t14_retry"; });
+    };
+
+    cmd("go_t14");
+    cmd("t14_build");
+    auto k0   = w.log.size();
+    cmd("t14_v10");
+    bool done = w.advance(20 * 60 * 10, [&] {
+        if (leadLast && w.seen("自动重搭再放第 2 遍", k0)) leadLast = false; // the second try keeps the cleric first
+        return w.seen("输 t14_work 拨到上班，再输 t14_auto", k0);
+    });
+    CHECK(done);
+    CHECK(w.seen("T14 第 1 遍放村民时中心跳走了（名单第一的村民床在", k0));
+    CHECK(w.seen("放完了：中心床旁边 1 个牧师，四个区 9 个农民", k0));
+    CHECK(w.seen("T14 中心在床头 (3000, 282, -960)", k0));
+    CHECK(w.seen("名单第一的村民，床在中心床", k0));
+    CHECK_EQ(w.count(VILLAGER), 10);
+    CHECK_EQ(w.countBlocks("minecraft:bed"), 20);
+    CHECK_EQ(retries(), 1);
+    k0 = w.log.size();
+    w.advance(20 * 60);
+    CHECK(!w.seen("自动重搭", k0));
+
+    // A farmer always first: the 8th try is put in in full and left standing, to be run as it is or tried again.
+    leadLast = true;
+    cmd("t14_build");
+    k0   = w.log.size();
+    cmd("t14_v10");
+    done = w.advance(20 * 60 * 30, [&] { return w.seen("T14 试了 8 遍，中心每遍都跳走了", k0); });
+    CHECK(done);
+    CHECK(w.seen("自动重搭再放第 8 遍", k0));
+    CHECK(!w.seen("自动重搭再放第 9 遍", k0));
+    CHECK(w.seen("放完了：中心床旁边 1 个牧师，四个区 9 个农民", k0));
+    CHECK_EQ(w.count(VILLAGER), 10);
+    CHECK_EQ(retries(), 1 + 8);
+    k0 = w.log.size();
+    w.advance(20 * 60);
+    CHECK(!w.seen("自动重搭", k0));
+
+    for (auto const& l : w.log) {
+        bool bad = has(l, "出错了") || has(l, "不认识的指令") || has(l, "全失败了") || has(l, "指令失败");
+        if (bad) std::printf("    chat: %s\n", l.c_str());
+        CHECK(!bad);
+    }
+    CHECK(w.unknown.empty());
 }

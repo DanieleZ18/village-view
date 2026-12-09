@@ -2061,6 +2061,7 @@ constexpr std::uint64_t W_NOTE         = 60 * 20;      // and written down at le
 constexpr std::uint64_t W_SETTLE_MAX   = 120 * 20;     // B: wait this long for the moved field to be claimed
 constexpr std::uint64_t W_SETTLE_AFTER = 10 * 20;      // then this long before counting
 constexpr int           W_TELL         = 5;            // golems off the platform said in chat per segment
+constexpr int           W_TRIES        = 8;            // builds and fills at most while the centre keeps leaving the centre bed
 
 bool inWide(Vec3 const& l) {
     return in(l.x, data::kWX - 30, data::kWX + 52) && in(l.z, data::kWZ - 28, data::kWZ + 36) && in(l.y, data::kWBedY - 12, data::kWBedY + 16);
@@ -2163,15 +2164,93 @@ void Sites::wFill(std::optional<Vec3> src) {
     if (mWFill.filling) return say("还在放村民，放完再输");
     if (mWAuto) return say("T14 正在自动跑，先输 t14_auto_stop");
     if (podHas(v, 0) || wMenIn() > 0) return say("T14 已经放过村民了，要重来先输 t14_build");
+    mWFill.tries = 0;
+    wPlace();
+}
+
+void Sites::wPlace() {
+    auto const& v  = wideLayout();
     mWFill.filling = true;
     mWFill.failed  = 0;
     mWFill.away    = false;
     mWFill.bedsDue = true;
+    ++mWFill.tries;
     int  gen       = ++mWFill.gen;
     auto const& p  = v.pods[0];
     if (!cmd(std::format("summon villager {} {} {} 0 0 minecraft:spawn_cleric", p.x, v.podY, p.z))) ++mWFill.failed;
-    say("先放 1 个村民认中心床，10 秒后放四个区的床、堆肥桶和 9 个农民");
+    say(std::format("{}先放 1 个村民认中心床，10 秒后放四个区的床、堆肥桶和 9 个农民",
+                    mWFill.tries > 1 ? std::format("第 {} 遍：", mWFill.tries) : std::string()));
     after(200, [this, gen] { wFarmers(gen, 0); });
+}
+
+void Sites::wRestart(int gen) {
+    if (gen != mWFill.gen) return;
+    if (!near(mW.player(), "t14")) {
+        if (!mWFill.away) {
+            mWFill.away = true;
+            say("人走远了，先停下，回 T14 场地旁边接着放");
+        }
+        after(20, [this, gen] { wRestart(gen); });
+        return;
+    }
+    if (mWFill.away) {
+        mWFill.away = false;
+        say("回来了，接着放");
+    }
+    wPlace();
+}
+
+// 12-09 first run: in two fills of three a farmer went to the head of the claim table while the villagers were being put in,
+// and the centre followed him to his bed in a field. The user wants the run where it stays on the centre bed ("重搭到中心不跳"),
+// so the site is built again and the villagers put in again.
+void Sites::wRetry(std::string const& where) {
+    int tries = mWFill.tries;
+    mW.append("tests", nlohmann::json{
+                           {"kind",  "t14_retry"},
+                           {"try",   tries      },
+                           {"where", where      },
+                           {"last",  false      },
+                           {"tick",  now()      },
+                           {"day",   mW.today() },
+                           {"at",    mW.clock() },
+    });
+    say(std::format("T14 第 {} 遍放村民时中心跳走了（{}），自动重搭再放第 {} 遍", tries, where, tries + 1));
+    runQuiet(data::kWBuild);
+    wReset();
+    mWFill.tries   = tries;
+    mWFill.filling = true; // no t14_v10 or t14_auto in between
+    int gen        = mWFill.gen;
+    after(60, [this, gen] { wRestart(gen); });
+}
+
+// Whether the centre has left the centre bed, or the claim table's first villager has his bed elsewhere (the centre follows
+// him, 中心跟随复查.md §2). Says where to; nothing while it holds or before the centre bed is in a village.
+std::optional<std::string> Sites::wJump() {
+    BlockPos head{data::kWX, data::kWBedY, data::kWZ};
+    auto     vs = mW.villages();
+    auto     it = std::find_if(vs.begin(), vs.end(), [&](auto const& v) {
+        return std::any_of(v.pois.begin(), v.pois.end(), [&](auto const& p) { return p.kind == 0 && bedAt(p.pos, head); });
+    });
+    if (it == vs.end()) return std::nullopt;
+    std::optional<std::int64_t> lead;
+    for (auto const& p : it->pois) {
+        if (p.ownerId) {
+            lead = *p.ownerId;
+            break;
+        }
+    }
+    std::optional<BlockPos> bed;
+    for (auto const& p : it->pois) {
+        if (lead && p.kind == 0 && p.ownerId && *p.ownerId == *lead) bed = p.pos;
+    }
+    if (bed && !bedAt(*bed, head)) {
+        auto f = fieldAt(bed->x, bed->z, true);
+        if (f.empty()) f = fieldAt(bed->x, bed->z, false);
+        return "名单第一的村民床在" + (f.empty() ? std::string("别处") : f);
+    }
+    auto c = boxCenterBlock(it->bounds);
+    if (c.x != data::kWX || c.z != data::kWZ) return std::format("中心到了 ({}, {}, {})", c.x, c.y, c.z);
+    return std::nullopt;
 }
 
 void Sites::wFarmers(int gen, std::size_t next) {
@@ -2199,6 +2278,9 @@ void Sites::wFarmers(int gen, std::size_t next) {
         after(100, [this, gen] { wFarmers(gen, 0); });
         return;
     }
+    if (next > 0 && f.tries < W_TRIES) {
+        if (auto j = wJump()) return wRetry(*j); // no use putting the rest in; the last try is put in in full
+    }
     if (next < std::size(data::kWMen)) {
         auto const& m = data::kWMen[next];
         if (!cmd(std::format("summon villager {} {} {} 0 0 minecraft:become_farmer", m.x, m.y, m.z))) ++f.failed;
@@ -2207,6 +2289,8 @@ void Sites::wFarmers(int gen, std::size_t next) {
     }
     after(200, [this, gen] {
         if (gen != mWFill.gen) return;
+        auto jump = wJump();
+        if (jump && mWFill.tries < W_TRIES) return wRetry(*jump);
         mWFill.filling = false;
         int  men       = wMenIn();
         bool pod       = podHas(wideLayout(), 0);
@@ -2214,7 +2298,18 @@ void Sites::wFarmers(int gen, std::size_t next) {
         say(std::format("放完了：中心床旁边 {} 个牧师，四个区 {} 个农民", pod ? 1 : 0, men));
         if (!pod || men < want) say(std::format("少了 {} 个，输 t14_build 重来", (pod ? 0 : 1) + want - men));
         wSample(true);
-        say("输 t14_work 拨到上班，再输 t14_auto");
+        if (!jump) return say("输 t14_work 拨到上班，再输 t14_auto");
+        mW.append("tests", nlohmann::json{
+                               {"kind",  "t14_retry"   },
+                               {"try",   mWFill.tries  },
+                               {"where", *jump         },
+                               {"last",  true          },
+                               {"tick",  now()         },
+                               {"day",   mW.today()    },
+                               {"at",    mW.clock()    },
+        });
+        say(std::format("T14 试了 {} 遍，中心每遍都跳走了（这遍{}）。要接着跑这个样子输 t14_work、t14_auto，要再试输 t14_build、t14_v10",
+                        W_TRIES, *jump));
     });
 }
 
