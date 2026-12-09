@@ -4,7 +4,7 @@
 // Added in the mod only: R4 (villager safety stand), T8 (how far a golem must go), R7 (trident killer, 12-04),
 // T9 (which blocks also stop the 8 cells around them, 12-04), T10 (how far away another village stays apart, 12-05),
 // the soul campfire for the test village and the long auto runs (12-05), the small village for T12 (platform height) and
-// T13 (floor material, 12-05).
+// T13 (floor material, 12-05), T14 (villagers spread over the village, 12-09).
 // The game is reached only through World: the mod implements it with LeviLamina (sites/IfdGame.cpp),
 // the core tests with a small fake world. Building and changing the sites only runs vanilla commands.
 // This folder is specific to one video and can be dropped as a whole.
@@ -273,6 +273,29 @@ private:
     void       hMaps(std::optional<Vec3> src);
     FloorStats hFloorReport(int* segments) const; // every T13 segment so far plus the running one
 
+    // T14 (12-09): villagers spread over the village. The centre bed alone under a 17x17 platform (golem feet 4 above the
+    // bed, T12's "+4" layer), its villager in a cell 11 blocks east; nine farmers in four walled fields with their own beds
+    // and composters, 14 to 29 blocks out (all inside the starting village box). Segment A as built; segment B with the east
+    // field moved 40 to 48 blocks out (out of the starting box, well inside the merge line) and its farmers teleported along.
+    // Golems go as they spawn and are counted by where they stood; every 10 seconds the village is read (centre, box, the
+    // claim table's first villager, beds, work) and changes go to tests.jsonl. Babies are taken away (the village keeps 10).
+    static Layout const& wideLayout();
+    bool atWideStand(std::optional<Vec3> l) const;
+    int  wMenIn() const; // villagers in the fields (the moved east field counted where it is)
+    void wReset();
+    void wFill(std::optional<Vec3> src);
+    void wFarmers(int gen, std::size_t next);
+    void wSample(bool talk);
+    void wSpawn(std::int64_t id, Vec3 const& l);
+    void wSecond();
+    void wAutoStart(std::optional<Vec3> src);
+    void wAutoTick();
+    void wBegin(char which);
+    void wEnd(std::string const& note);
+    void wMove();
+    void wLoad();
+    void wShow();
+
     // R5: lightning rods one gap at a time (12-05 second trial)
     void r5Rod(std::optional<Vec3> src);
     void r5Read(int step, int gen);
@@ -377,6 +400,41 @@ private:
     bool                   mHBusy      = false; // gold maps playing
     bool                   mHFloorTold = false; // "T13 sample is enough" said once
     std::optional<HAuto>   mHAuto;
+
+    // T14 (12-09)
+    struct WSeg {
+        char                       which = 'a';
+        std::uint64_t              t0 = 0, paused = 0;
+        int                        spawned = 0, onPlat = 0;
+        std::map<std::string, int> where;           // golems by where they stood: 平台, a field's name, 别处
+        int                        centreMoves = 0; // the village centre read somewhere else than the read before
+        int                        leadChanges = 0; // the claim table's first villager changed
+        int                        reads = 0, onBed = 0; // village reads, and those with the centre on the centre bed
+        std::optional<BlockPos>    centreAt;             // the centre at the last read
+        int                        babies = 0;
+        int                        told   = 0;      // golems off the platform said in chat (the first few only)
+    };
+    struct WAuto {
+        int                          phase = 0; // 0 waiting for the first golem, 2 segment A, 3 B settling, 4 segment B
+        std::uint64_t                t     = 0;
+        std::optional<std::uint64_t> away;
+        std::optional<std::uint64_t> settled; // B: the moved field claimed (or two minutes gone)
+    };
+    struct WLast {
+        std::optional<BlockPos> centre;
+        std::int64_t            lead = 0;
+        std::string             key;
+        std::uint64_t           at         = 0;
+        bool                    farClaimed = false; // a bed or composter of the moved east field is claimed
+    };
+    Fill                        mWFill;
+    bool                        mWSeen  = false; // a golem spawned here since T14 was built
+    bool                        mWMoved = false; // the east field is out (segment B)
+    std::optional<WSeg>         mWSeg;
+    std::optional<WAuto>        mWAuto;
+    WLast                       mWLast;
+    std::vector<nlohmann::json> mWResults;
+    bool                        mWLoaded = false;
 
     struct T10 {
         int                            dist     = 0; // 0: none placed yet (a clear without a placement)

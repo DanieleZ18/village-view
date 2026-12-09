@@ -19,6 +19,7 @@
 #include <tuple>
 
 #include "core/VillageChanges.h"
+#include "core/VillageFormula.h"
 #include "sites/IfdData.h"
 #include "sites/IfdLogic.h"
 
@@ -306,6 +307,21 @@ public:
         if (a[0] == "tp" && a.size() >= 5 && a[1] == "@s") {
             pl = {num(2), num(3), num(4)};
             return true;
+        }
+        if (a[0] == "tp" && a.size() >= 5 && a[1].starts_with("@e[") && selector(c).contains("dx")) { // 12-09: every one in the box
+            auto kv   = selector(c);
+            auto type = "minecraft:" + kv["type"];
+            auto g    = [&](char const* k) { return std::stod(kv[k]); };
+            int  n    = 0;
+            for (auto& [id, e] : ents) {
+                auto const& l = e.pos;
+                if (e.type != type || l.x < g("x") || l.x >= g("x") + g("dx") + 1 || l.y < g("y") || l.y >= g("y") + g("dy") + 1
+                    || l.z < g("z") || l.z >= g("z") + g("dz") + 1)
+                    continue;
+                e.pos = {num(2), num(3), num(4)};
+                ++n;
+            }
+            return n > 0;
         }
         if (a[0] == "tp" && a.size() >= 5 && a[1].starts_with("@e[")) {
             auto kv   = selector(c);
@@ -672,7 +688,7 @@ TEST_CASE("ifd sites: go remembers where you came from; unknown names are report
     s.command("t_nope", w.pl);
     CHECK(w.seen("不认识的指令：t_nope"));
     CHECK(std::find(Sites::names().begin(), Sites::names().end(), "t_p5") != Sites::names().end());
-    CHECK_EQ(Sites::names().size(), 97u); // 12-05: 13 small village names; 12-05 second trial: r5_rod; 12-06: mobs; 12-06 evening: t8_start -> t8_far, t8_out, t8_portal; 12-07: t8_late, t8_drop, t8_portal taken out
+    CHECK_EQ(Sites::names().size(), 108u); // 12-05: 13 small village names; 12-05 second trial: r5_rod; 12-06: mobs; 12-06 evening: t8_start -> t8_far, t8_out, t8_portal; 12-07: t8_late, t8_drop, t8_portal taken out; 12-09: 11 T14 names
 }
 
 TEST_CASE("ifd sites: R4 builds the villager safety stand; building again replaces the test villagers") {
@@ -1824,12 +1840,12 @@ TEST_CASE("ifd sites: T9 lays the blocks, counts by column, adds the T9 segments
 
 // ---------- 12-05: help, long auto runs, soul campfire by hand ----------
 
-TEST_CASE("ifd sites: help lists every site in eight lines, R4, T8 and the small village included") {
+TEST_CASE("ifd sites: help lists every site in nine lines, R4, T8, the small village and T14 included") {
     FakeWorld w;
     Sites     s(w);
     w.sites = &s;
     s.command("help", w.pl);
-    CHECK_EQ(w.log.size(), 8u);
+    CHECK_EQ(w.log.size(), 9u);
     std::string all;
     for (auto const& l : w.log) all += l + "\n";
     // Every /ifd name is in the help, except the t_p sizes (listed) and go_t_top's prefix twins.
@@ -2458,4 +2474,253 @@ TEST_CASE("ifd sites: monsters in the test village and the small village go ever
     CHECK(w.seen("每秒清掉", k0));
     w.advance(25);
     CHECK(!w.ents.contains(z2));
+}
+
+// ---------- T14: villagers spread over the village (12-09) ----------
+
+namespace {
+
+int const WX = d::kWX, WZ = d::kWZ, WY = d::kWBedY;
+
+bool inWideArea(Vec3 const& p) { return p.x >= WX - 30 && p.x < WX + 52 && p.z >= WZ - 28 && p.z < WZ + 36; }
+
+// The game's village for T14 as the mod would read it (not the game's rule, only enough for the flow): the villager put in
+// first (the cleric) holds the centre bed and the brewing stand, every other one the nearest free bed and composter. The claim
+// table lists them in the order they were put in, or with the first one moved to the end (leadLast). The box is the starting
+// box round the centre bed, stretched to every claimed POI outside it. Every villager has worked just now.
+std::vector<vv::VillageSnapshot> wideVillage(FakeWorld const& w, bool leadLast, std::set<std::int64_t> const& babies) {
+    std::vector<std::int64_t> men;
+    for (auto const& [id, e] : w.ents) {
+        if (e.type == VILLAGER && inWideArea(e.pos)) men.push_back(id); // ents is ordered by id: the order they were put in
+    }
+    if (men.empty()) return {};
+    std::vector<BlockPos> beds, jobs;
+    for (auto const& [k, name] : w.blocks) {
+        auto [x, y, z] = k;
+        if (!inWideArea({x + 0.5, static_cast<double>(y), z + 0.5})) continue;
+        if (name == "minecraft:bed" && y == WY) beds.push_back({x, y, z});
+        if (name == "minecraft:composter" || name == "minecraft:brewing_stand") jobs.push_back({x, y, z});
+    }
+    std::map<std::int64_t, std::optional<BlockPos>> bedOf, jobOf;
+    std::set<std::tuple<int, int, int>>              taken;
+    auto nearest = [&](Vec3 const& at, std::vector<BlockPos> const& from, auto&& want) -> std::optional<BlockPos> {
+        std::optional<BlockPos> best;
+        double                  bd = 1e9;
+        for (auto const& p : from) {
+            if (taken.contains({p.x, p.y, p.z}) || !want(p)) continue;
+            double dd = std::hypot(p.x + 0.5 - at.x, p.z + 0.5 - at.z);
+            if (dd < bd) bd = dd, best = p;
+        }
+        if (best) taken.insert({best->x, best->y, best->z});
+        return best;
+    };
+    for (std::size_t i = 0; i < men.size(); ++i) {
+        auto const& at = w.ents.at(men[i]).pos;
+        bool        cl = i == 0;
+        bedOf[men[i]]  = nearest(at, beds, [&](BlockPos const& p) { return cl == (p.x == WX && p.z == WZ); });
+        jobOf[men[i]]  = nearest(at, jobs, [&](BlockPos const& p) { return cl == (w.getB(p.x, p.y, p.z) == "minecraft:brewing_stand"); });
+    }
+    std::vector<std::int64_t> order = men;
+    if (leadLast && order.size() > 1) std::rotate(order.begin(), order.begin() + 1, order.end());
+    vv::VillageSnapshot v;
+    v.bounds = {
+        {WX - 32.0, WY - 12.0, WZ - 32.0},
+        {WX + 32.0, WY + 12.0, WZ + 32.0}
+    };
+    for (auto id : order) {
+        for (auto const& [kind, poi] : {std::pair{0, bedOf[id]}, std::pair{2, jobOf[id]}}) {
+            if (!poi) continue;
+            vv::PoiInfo p;
+            p.pos     = *poi;
+            p.kind    = kind;
+            p.ownerId = id;
+            v.pois.push_back(p);
+            v.bounds.min.x = std::min(v.bounds.min.x, static_cast<double>(poi->x));
+            v.bounds.max.x = std::max(v.bounds.max.x, static_cast<double>(poi->x));
+            v.bounds.min.z = std::min(v.bounds.min.z, static_cast<double>(poi->z));
+            v.bounds.max.z = std::max(v.bounds.max.z, static_cast<double>(poi->z));
+        }
+    }
+    for (auto const& p : beds) {
+        if (!taken.contains({p.x, p.y, p.z})) v.pois.push_back({p, 0});
+    }
+    for (auto id : order) {
+        vv::VillagerInfo d;
+        d.id           = id;
+        d.role         = 0;
+        d.loaded       = true;
+        d.pos          = w.ents.at(id).pos;
+        d.type         = VILLAGER;
+        d.variant      = 1;
+        d.baby         = babies.contains(id);
+        d.lastWorkTick = w.t;
+        v.villagers.push_back(d);
+    }
+    return {v};
+}
+
+// Fake golems for T14, like smallSim: 1 tick in 700, on the topmost block of a random column of the 17x17 round the box
+// centre, never on glass or a bed.
+void wideSim(FakeWorld& w, std::function<std::vector<vv::VillageSnapshot>()> const& village) {
+    if (w.rand() >= 1.0 / 700) return;
+    if (std::abs(w.pl.z - WZ) > 80) return;
+    auto vs = village();
+    if (vs.empty()) return;
+    int beds = static_cast<int>(std::count_if(vs[0].pois.begin(), vs[0].pois.end(), [](auto const& p) { return p.kind == 0; }));
+    if (vs[0].villagers.size() < 10 || beds < 20) return;
+    auto c = vv::boxCenterBlock(vs[0].bounds);
+    int  x = c.x + static_cast<int>(std::floor(w.rand() * 17)) - 8;
+    int  z = c.z + static_cast<int>(std::floor(w.rand() * 17)) - 8;
+    for (int y = WY + 6; y >= WY - 6; --y) {
+        auto b = w.getB(x, y, z);
+        if (b == "minecraft:air") continue;
+        if (b == "minecraft:glass" || b == "minecraft:bed") return;
+        w.spawn(GOLEM, {x + 0.5, y + 1.0, z + 0.5});
+        return;
+    }
+}
+
+} // namespace
+
+TEST_CASE("ifd data: T14 keeps the fields 14+ blocks off the centre bed and in the starting box, the moved east field out of it") {
+    CHECK_EQ(std::size(d::kWBeds), 20u);
+    CHECK_EQ(std::size(d::kWMen), 9u);
+    CHECK(d::kWBeds[0].x == WX && d::kWBeds[0].z == WZ);
+    int men = 0;
+    for (auto const& f : d::kWFields) {
+        men += f.men;
+        CHECK((f.x1 > WX + 8 || f.x2 < WX - 8 || f.z1 > WZ + 8 || f.z2 < WZ - 8)); // off the 17x17
+        CHECK(std::max({std::abs(f.x1 - WX), std::abs(f.x2 - WX), std::abs(f.z1 - WZ), std::abs(f.z2 - WZ)}) <= 32);
+    }
+    CHECK_EQ(men, 9);
+    CHECK(d::kWFar.x1 - WX > 32);
+    CHECK_EQ(std::string(d::kWFields[d::kWEast].name), "东区");
+    FakeWorld w;
+    for (auto c : d::kWBuild) w.run(std::string(c));
+    int plat = 0;
+    for (int dx = -8; dx <= 8; ++dx)
+        for (int dz = -8; dz <= 8; ++dz) plat += w.getB(WX + dx, d::kWPlatY, WZ + dz) == "minecraft:stone_bricks" ? 1 : 0;
+    CHECK_EQ(plat, 277);
+    CHECK_EQ(w.countBlocks("minecraft:bed"), 1); // the fields' beds wait for the centre bed's villager
+    CHECK_EQ(w.countBlocks("minecraft:composter"), 0);
+    CHECK_EQ(w.countBlocks("minecraft:water"), 4);
+    CHECK(w.countBlocks("minecraft:wheat") > 0 && w.countBlocks("minecraft:carrots") > 0 && w.countBlocks("minecraft:potatoes") > 0);
+    for (auto c : d::kWPoisOn) w.run(std::string(c));
+    CHECK_EQ(w.countBlocks("minecraft:composter"), 9);
+    CHECK(w.unknown.empty());
+}
+
+TEST_CASE("ifd sites: T14 puts a cleric on the centre bed and nine farmers in four fields, runs A, moves the east field out, runs B") {
+    FakeWorld              w;
+    Sites                  s(w);
+    w.sites       = &s;
+    bool                   leadLast = false;
+    std::set<std::int64_t> babies;
+    auto village   = [&] { return wideVillage(w, leadLast, babies); };
+    w.villagesRule = village;
+    w.onSim        = [&] { wideSim(w, village); };
+    auto cmd       = [&](char const* n) { s.command(n, w.pl); };
+
+    cmd("t14_build");
+    CHECK(w.seen("人不在场地旁边，先输 go_t14"));
+    cmd("go_t14");
+    CHECK(w.seen("到 T14 看台了，等 3 秒再输 t14_build"));
+    cmd("t14_build");
+    CHECK(w.seen("T14 场地搭好了，接着输 t14_v10 放村民"));
+    cmd("t14_auto");
+    CHECK(w.seen("T14 现在中心床旁边 0 个、四个区 0 个村民，先输 t14_v10"));
+    cmd("t14_v10");
+    w.advance(20 * 120, [&] { return w.seen("输 t14_work 拨到上班，再输 t14_auto"); });
+    CHECK(w.seen("中心床认上了，中心在床头 (3000, 282, -960)"));
+    CHECK(w.seen("放完了：中心床旁边 1 个牧师，四个区 9 个农民"));
+    CHECK(w.seen("T14 中心在床头 (3000, 282, -960)"));
+    CHECK(w.seen("名单第一的村民，床在中心床"));
+    CHECK(w.seen("20 张床认了 10 张，堆肥桶和酿造台 10 个认了 10 个"));
+    CHECK(w.seen("成年村民 10 个，过去一天上过班 10 个（要 8 个）"));
+    CHECK_EQ(w.count(VILLAGER), 10);
+    CHECK_EQ(w.countBlocks("minecraft:bed"), 20);
+    CHECK_EQ(w.countBlocks("minecraft:composter"), 9);
+    CHECK_EQ(w.countBlocks("minecraft:brewing_stand"), 1);
+    auto k0 = w.log.size();
+    cmd("t14_v10");
+    CHECK(w.seen("T14 已经放过村民了，要重来先输 t14_build", k0));
+    cmd("t14_work");
+
+    // A baby goes as soon as the village is read.
+    auto baby = w.spawn(VILLAGER, {d::kWFields[0].cx + 0.5, static_cast<double>(WY), d::kWFields[0].cz + 1.5});
+    babies.insert(baby);
+    w.advance(40);
+    CHECK(!w.ents.contains(baby));
+    CHECK(std::any_of(w.streams["tests"].begin(), w.streams["tests"].end(), [](auto const& j) { return j.value("kind", "") == "t14_baby"; }));
+
+    k0 = w.log.size();
+    cmd("t14_auto");
+    CHECK(w.seen("T14 自动跑开始：A、B 两段，每段 100 只或 80 分钟", k0));
+    bool flipped = false;
+    bool done    = w.advance(20L * 60 * 60 * 8, [&] {
+        if (!flipped && w.seen("T14 A（四个区都在初始盒子里）段开始", k0)) leadLast = flipped = true; // a farmer leads the claim table
+        return w.seen("T14 自动跑完了", k0);
+    });
+    CHECK(done);
+    CHECK(w.seen("T14 名单第一的村民换了，他的床在", k0));
+    CHECK(w.seen("东区挪到离中心床 40～48 格了", k0));
+    CHECK(w.seen("挪远的东区有人认上了，10 秒后开始 B 段", k0));
+    CHECK(w.seen("T14 B（东区挪到 40～48 格外）段开始", k0));
+    CHECK(w.seen("T14 中心挪了：(3000, 282, -960) → ", k0));
+    std::vector<nlohmann::json> segs;
+    for (auto const& j : w.streams["tests"]) {
+        if (j.value("kind", "") == "t14") segs.push_back(j);
+    }
+    CHECK_EQ(segs.size(), 2u);
+    if (segs.size() == 2) {
+        CHECK_EQ(segs[0].value("seg", ""), "a");
+        CHECK_EQ(segs[0].value("spawned", 0), 100);
+        CHECK_EQ(segs[0].value("onPlat", 0), 100);
+        CHECK(segs[0].value("leadChanges", 0) >= 1);
+        CHECK_EQ(segs[0].value("centreMoves", -1), 0);
+        CHECK_EQ(segs[1].value("seg", ""), "b");
+        CHECK(segs[1].value("centreMoves", 0) + (segs[1].value("onBed", 0) < segs[1].value("reads", 0) ? 1 : 0) >= 1);
+    }
+    // The east field is out: its farmers stand in the moved field, its old blocks are gone.
+    auto const& e = d::kWFields[d::kWEast];
+    CHECK_EQ(w.getB(e.cx, WY - 1, e.cz), "minecraft:air");
+    int far = 0;
+    for (auto const& [id, en] : w.ents) {
+        if (en.type == VILLAGER && en.pos.x >= d::kWFar.x1 && en.pos.x < d::kWFar.x2 + 1) ++far;
+    }
+    CHECK_EQ(far, d::kWFar.men);
+    CHECK_EQ(w.countBlocks("minecraft:bed"), 20);
+    auto lines = w.startingWith({"T14 A（四个区都在初始盒子里）：", "T14 B（东区挪到 40～48 格外）："}, k0);
+    CHECK_EQ(lines.size(), 2u);
+    if (lines.size() == 2) {
+        CHECK(has(lines[0], "平台上 100；中心在床头 100%，段里挪了 0 次"));
+        CHECK(has(lines[1], "（最后读到 (3008, 282, -960)）")); // the box stretched east to the moved field
+    }
+    k0 = w.log.size();
+    cmd("t14_auto");
+    CHECK(w.seen("东区已经挪远了（B 段跑过），要重跑先输 t14_build", k0));
+
+    // Results survive leaving and re-entering the world.
+    {
+        Sites again(w);
+        k0 = w.log.size();
+        again.command("t14_show", w.pl);
+        CHECK(w.seen("T14 结果一共 2 段：", k0));
+    }
+    cmd("t14_forget");
+    k0 = w.log.size();
+    cmd("t14_show");
+    CHECK(w.seen("T14 还没计过时", k0));
+    cmd("t14_clear");
+    CHECK_EQ(w.count(VILLAGER), 0);
+    CHECK_EQ(w.getB(WX, WY, WZ), "minecraft:air");
+
+    for (auto const& l : w.log) {
+        bool bad = has(l, "出错了") || has(l, "不认识的指令") || has(l, "全失败了") || has(l, "指令失败");
+        if (bad) std::printf("    chat: %s\n", l.c_str());
+        CHECK(!bad);
+    }
+    for (auto const& c : w.unknown) std::printf("    unknown command: %s\n", c.c_str());
+    CHECK(w.unknown.empty());
+    dump(lines);
 }
