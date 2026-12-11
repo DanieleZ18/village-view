@@ -11,7 +11,9 @@
 
 ## 下载
 
-不想自己编译的话，到右边的 Releases 下载 `village-view-v*.zip`，解压出来是一个 `village-view` 文件夹，照下面「安装」放进去就行。
+**第一次装，看 [图文安装教程](docs/安装教程.md)**（从装 LeviLauncher 开始，一步步来）。只支持 Windows 电脑，手机用不了。
+
+不想自己编译的话，到右边的 Releases 下载：`village-view-v*.mcmod` 用启动器的「导入 .mcmod」导入；`village-view-v*.zip` 解压出来是一个 `village-view` 文件夹，照下面「安装」手动放进去。两个文件内容一样。
 
 ## 编译
 
